@@ -1,22 +1,38 @@
 {
-  "name": "vite-react-typescript-starter",
+  "name": "guardianx",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.2.0",
   "type": "module",
+  "main": "./dist-sdk/index.js",
+  "module": "./dist-sdk/index.js",
+  "types": "./dist-sdk/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist-sdk/types/index.d.ts",
+      "import": "./dist-sdk/index.js"
+    }
+  },
+  "bin": {
+    "guardianx": "./dist-sdk/cli.js"
+  },
+  "files": [
+    "dist-sdk",
+    "contracts",
+    "LICENSE",
+    "README.md"
+  ],
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "build:sdk": "tsc -p tsconfig.sdk.json && esbuild src/index.ts --bundle --format=esm --platform=neutral --outfile=dist-sdk/index.js && esbuild src/cli/index.ts --bundle --format=esm --platform=node --banner:js=\"#!/usr/bin/env node\" --outfile=dist-sdk/cli.js",
+    "build": "npm run typecheck && npm run build:sdk && vite build",
     "lint": "eslint .",
+    "test": "node --experimental-strip-types --test tests/guardianx.test.ts",
+    "guardianx": "node --experimental-strip-types src/cli/index.ts",
+    "deploy:safe-module": "node --experimental-strip-types scripts/deploySafeModule.ts",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.57.4",
-    "@types/node": "^24.5.2",
-    "@types/react-router-dom": "^5.3.3",
-    "axios": "^1.12.2",
-    "cors": "^2.8.5",
-    "dotenv": "^17.2.2",
-    "express": "^5.1.0",
     "framer-motion": "^12.23.16",
     "lucide-react": "^0.344.0",
     "react": "^18.3.1",
@@ -25,6 +41,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.9.1",
+    "@types/node": "^24.5.2",
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",

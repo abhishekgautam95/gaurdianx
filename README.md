@@ -1,233 +1,92 @@
-# GuardianX - AI-Powered Wallet Guardian 🛡️
+<div align="center">
 
-GuardianX is an innovative hackathon project that provides AI-powered protection against scams, rug pulls, and phishing attacks on Solana and Avalanche blockchains. Before any transaction is signed, GuardianX analyzes it in real-time and provides a comprehensive risk assessment.
+# GuardianX `v2.2`
 
-![GuardianX Demo](https://images.pexels.com/photos/5935791/pexels-photo-5935791.jpeg?auto=compress&cs=tinysrgb&w=1200&h=400&fit=crop)
+### **Autonomous Web3 Circuit Breaker, Proof-of-Exploit (PoE) Fork Simulator & AI Agent Runtime Firewall**
 
-## 🚀 Features
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.6_Strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Solidity](https://img.shields.io/badge/Solidity-0.8.20_Safe_Module-363636?logo=solidity)](./contracts/GuardianXSafeModule.sol)
+[![Tests](https://img.shields.io/badge/Test_Suite-27%2F27_Passing-10B981)](./tests/guardianx.test.ts)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
 
-- **AI-Powered Risk Analysis**: Advanced machine learning algorithms analyze transaction patterns
-- **Multi-Chain Support**: Compatible with Solana and Avalanche blockchains  
-- **Real-Time Scanning**: Instant risk assessment with detailed explanations
-- **Smart Risk Scoring**: Color-coded risk levels (Safe/Medium/High) with explanations
-- **Comprehensive Detection**: Identifies rug pulls, phishing, unverified contracts, and more
-- **Modern UI**: Clean, responsive interface with smooth animations
-- **Developer-Friendly**: RESTful API for easy integration
+*Simulate pending transactions in ephemeral forks, prove state invariant violations deterministically with tailored Foundry `.t.sol` harnesses, intercept prompt-injected AI agent tool calls before signing, and fan out emergency mitigation bundles across private MEV builders.*
 
-## 🛠️ Tech Stack
-
-### Frontend
-- **React 18** with TypeScript
-- **Tailwind CSS** for styling
-- **Framer Motion** for animations
-- **React Router** for navigation
-- **Lucide React** for icons
-
-### Backend
-- **Node.js** with Express
-- **CORS** for cross-origin requests
-- **Modular architecture** with services
-- **Mock AI integration** (DeepSeek ready)
-
-## 📦 Project Structure
-
-```
-guardianx/
-├── frontend/                 # React application
-│   ├── src/
-│   │   ├── components/      # Reusable components
-│   │   │   └── Navbar.tsx
-│   │   ├── pages/           # Main pages
-│   │   │   ├── Home.tsx
-│   │   │   ├── Analyze.tsx
-│   │   │   └── Result.tsx
-│   │   ├── App.tsx
-│   │   └── main.tsx
-├── backend/                 # Express API server
-│   ├── routes/
-│   │   └── analyze.js       # API routes
-│   ├── services/            # Business logic
-│   │   ├── analyzeService.js
-│   │   ├── solanaService.js
-│   │   ├── avalancheService.js
-│   │   └── aiService.js
-│   ├── utils/
-│   │   └── riskRules.js     # Risk detection logic
-│   └── server.js            # Main server file
-├── README.md
-└── .env.example            # Environment variables template
-```
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Node.js 16+ installed
-- npm or yarn package manager
-
-### Frontend Setup
-
-1. **Install dependencies**:
-   ```bash
-   npm install
-   ```
-
-2. **Start the development server**:
-   ```bash
-   npm run dev
-   ```
-
-3. **Open your browser** to `http://localhost:5173`
-
-### Backend Setup
-
-1. **Navigate to backend directory**:
-   ```bash
-   cd backend
-   ```
-
-2. **Install backend dependencies**:
-   ```bash
-   npm install
-   ```
-
-3. **Create environment file**:
-   ```bash
-   cp ../.env.example .env
-   ```
-
-4. **Start the backend server**:
-   ```bash
-   npm start
-   ```
-
-5. **Backend will run** on `http://localhost:3001`
-
-## 🔧 API Usage
-
-### Analyze Transaction Endpoint
-
-**POST** `/api/analyze-tx`
-
-**Request Body**:
-```json
-{
-  "chain": "solana",
-  "txHash": "3Bxs4h6xjT8YP7K9mN2pQ7R...",
-  "txData": "optional_raw_transaction_data"
-}
-```
-
-**Response**:
-```json
-{
-  "riskScore": 45,
-  "verdict": "Medium Risk",
-  "explanation": "AI analysis detected potential risks...",
-  "flags": [
-    "Contract is not verified, limiting transparency",
-    "Limited number of token holders"
-  ],
-  "chain": "solana",
-  "txHash": "3Bxs4h6xjT8YP7K9mN2pQ7R...",
-  "timestamp": "2025-01-11T10:30:00.000Z"
-}
-```
-
-### Example cURL Request
-
-```bash
-curl -X POST http://localhost:3001/api/analyze-tx \
-  -H "Content-Type: application/json" \
-  -d '{
-    "chain": "solana",
-    "txHash": "example_transaction_hash_here"
-  }'
-```
-
-## 🔮 Production Integration
-
-To extend GuardianX with real APIs, update these components:
-
-### 1. Solana Integration (Helius API)
-```javascript
-// In services/solanaService.js
-async parseTransaction(txHash) {
-  const response = await fetch(`https://api.helius.xyz/v0/transactions/${txHash}?api-key=${process.env.HELIUS_API_KEY}`);
-  return response.json();
-}
-```
-
-### 2. Avalanche Integration (Snowtrace API)
-```javascript
-// In services/avalancheService.js  
-async parseTransaction(txHash) {
-  const response = await fetch(`https://api.snowtrace.io/api?module=proxy&action=eth_getTransactionByHash&txhash=${txHash}&apikey=${process.env.SNOWTRACE_API_KEY}`);
-  return response.json();
-}
-```
-
-### 3. AI Service (DeepSeek API)
-```javascript
-// In services/aiService.js
-async analyzeWithAI(data) {
-  const response = await fetch('https://api.deepseek.com/v1/analyze', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${process.env.DEEPSEEK_API_KEY}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(data)
-  });
-  return response.json();
-}
-```
-
-## 🎯 Demo Features
-
-- **Interactive UI**: Beautiful, responsive design with smooth animations
-- **Mock Analysis**: Realistic transaction analysis without requiring API keys
-- **Multi-Chain**: Switch between Solana and Avalanche analysis
-- **Risk Visualization**: Color-coded progress bars and detailed explanations
-- **Mobile-Friendly**: Fully responsive design for all devices
-
-## 🛡️ Security Features
-
-- **Rug Pull Detection**: Analyzes holder distribution and liquidity patterns
-- **Phishing Protection**: Detects suspicious approval patterns and unknown contracts
-- **Smart Contract Analysis**: Verifies contract authenticity and security
-- **Real-Time Monitoring**: Continuous analysis of blockchain activity
-
-## 📱 Screenshots
-
-The application features a modern, clean interface with:
-- Landing page with hero section and feature highlights
-- Transaction analysis form with chain selection
-- Detailed results page with risk scores and recommendations
-- Mobile-responsive design with smooth animations
-
-## 🤝 Contributing
-
-This is a hackathon project! Feel free to:
-1. Fork the repository
-2. Create feature branches
-3. Submit pull requests
-4. Report issues and suggestions
-
-## 📄 License
-
-MIT License - feel free to use this project for learning and development.
-
-## 🌟 Future Enhancements
-
-- Real-time WebSocket notifications
-- User accounts and transaction history  
-- Machine learning model training
-- Additional blockchain support (Ethereum, Polygon, BSC)
-- Mobile app development
-- Advanced analytics dashboard
+</div>
 
 ---
 
-**Built with ❤️ for the hackathon community**
+## Core Architecture
 
-*GuardianX - Your AI-powered guardian in the crypto world* 🛡️✨
+| Pillar | Capability | Implementation |
+| :--- | :--- | :--- |
+| **1. Deterministic Proof-of-Exploit (PoE)** | Evaluates state diffs against invariants and generates tailored Foundry `.t.sol` assertions (`assertLt`, `vm.load` + `assertNotEq`, `totalSupply()`). | [`SimulationRunner`](./src/core/simulationRunner.ts) & [`EvmRpcForkAdapter`](./src/core/evmRpcForkAdapter.ts) |
+| **2. Multi-Builder Private Circuit Breaker** | Routes Tier-1/2/3 responses (confirmed PoE aligns to `>= 85`) and fans out `eth_sendBundle` calls across **Flashbots**, **Titan Builder**, **Beaverbuild**, and **MEV-Blocker**. | [`ActiveMitigationEngine`](./src/core/circuitBreaker.ts) & [`MultiBuilderBroadcaster`](./src/relays/multiBuilderBroadcaster.ts) |
+| **3. Non-Custodial Safe{Wallet} Module** | Solidity `0.8.20` module with 2-step ownership, guardian cooldowns, atomic `pauseAndSweepNative()`, safe ERC-20 `staticcall` sweeps, and `immutable SAFE_TREASURY`. | [`GuardianXSafeModule.sol`](./contracts/GuardianXSafeModule.sol) |
+| **4. AI Agent Runtime Firewall** | ABI-accurate checks for `approve()`, `setApprovalForAll(true)`, EIP-2612 `permit()`, Permit2, hidden `multicall` selectors, prompt injection, and 24h rolling spend caps. | [`guardrailMiddleware`](./src/agents/guardrailMiddleware.ts) & [`createGuardianWallet`](./src/agents/createGuardianWallet.ts) |
+| **5. Enterprise KMS & RPC Resilience** | `IKeySigner` adapters (`LocalPrivateKeySigner`, `KmsSignerAdapter`, `MultisigSafeSignerAdapter`) + multi-RPC failover with bounded mempool ring buffer. | [`src/signers`](./src/signers/index.ts) & [`ResilientRpcManager`](./src/providers/resilientRpcManager.ts) |
+
+> **Demo / Dry-Run Note:** Offline replay simulations, signer adapters, MEV builder fan-out, and webhook alerts default to deterministic dry-run mode until live RPC URLs, KMS callbacks, `createHttpBundleSubmitter`, and webhook URLs are injected.
+
+---
+
+## Quickstart & Verification
+
+```bash
+npm install
+
+# Start Dark Command Center UI (http://localhost:5173)
+npm run dev
+
+# Build distributable SDK (dist-sdk/index.js + cli.js + .d.ts)
+npm run build:sdk
+
+# Run CLI exploit simulator or live block listener
+node dist-sdk/cli.js simulate --scenario euler-2023
+node dist-sdk/cli.js listen --rpc "$ETH_RPC_URL" --target 0x1111111111111111111111111111111111111111
+
+# Generate Safe{Wallet} module CREATE2 deployment manifest
+npm run deploy:safe-module
+
+# Full verification gate (ESLint, strict TypeScript, 27 tests, SDK + UI build)
+npm run lint && npm run typecheck && npm test && npm run build
+```
+
+---
+
+## Historical Exploit Replay Benchmarks
+
+Offline replays in [`MockAttackEngine`](./src/core/mockAttackEngine.ts):
+
+| Exploit Scenario | Historical Loss | Violated Invariant | Pre-Attack Reserve | Unprotected | GuardianX Protected |
+| :--- | :---: | :--- | :---: | :---: | :---: |
+| **Euler Finance Flash-Loan (`2023-03`)** | `$197.0M` | `vault-max-drain-15pct` | `1,000.00 ETH` | `0.00 ETH` | **`1,000.00 ETH`** |
+| **Curve Vyper Reentrancy (`2023-07`)** | `$61.7M` | `vault-max-drain-15pct` | `1,000.00 ETH` | `80.00 ETH` | **`1,000.00 ETH`** |
+| **EIP-1967 Proxy Hijack (`2024-01`)** | `$28.4M` | `eip1967-impl-slot-immutable` | `1,000.00 ETH` | `0.00 ETH` | **`1,000.00 ETH`** |
+
+---
+
+## Serverless API (Unified with `src/`)
+
+- `GET /api/health` — Engine status, version (`2.2.0`), supported chains, and MEV builder endpoints ([`api/health.ts`](./api/health.ts)).
+- `POST /api/analyze` — Shared `TransactionAnalyzer` endpoint supporting `{ chain, txHash, txData, targetContract, naturalLanguageObjective, slippageBps, policy }` or `{ scenario }`, with strict validation, CORS allowlisting, security headers, and rate limiting ([`api/analyze.ts`](./api/analyze.ts)).
+
+---
+
+## CI/CD
+
+- **Repository CI**: [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs lint, typecheck, tests, SDK + UI builds, CLI smoke test, and Foundry contract tests (`forge test -vvv`).
+- **PR Action**: [`action.yml`](./action.yml)
+
+```yaml
+- name: GuardianX Invariant & Proof-of-Exploit Gate
+  uses: abhishekgautam95/gaurdianx@v2.2.0
+  with:
+    target-contract: '0x1111111111111111111111111111111111111111'
+    scenario: 'euler-2023'
+```
+
+---
+
+## License
+
+Released under the **[MIT License](./LICENSE)**.
