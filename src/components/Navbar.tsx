@@ -10,6 +10,7 @@ const Navbar = () => {
   const navItems = [
     { name: 'Command Center', path: '/' },
     { name: 'Attack Sandbox', path: '/analyze' },
+    { name: 'Monitors', path: '/monitors' },
   ];
 
   return (

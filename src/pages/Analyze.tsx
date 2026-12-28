@@ -1,10 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { ShieldAlert, Play, Zap, Cpu, AlertTriangle, Clock, Trash2, Cloud, SlidersHorizontal, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { TransactionAnalyzer } from '../core/transactionAnalyzer';
 import { REPLAY_BENCHMARKS } from '../core/mockAttackEngine';
 import { clearScanHistory, loadScanHistory, saveReportToHistory, type ScanHistoryEntry } from '../utils/history';
+import {
+  clearAllScans,
+  fetchHealth,
+  fetchPolicies,
+  fetchScans,
+  getApiBase,
+  postAnalyze,
+  type PolicyDTO,
+} from '../utils/api';
 import type { AgentPolicy, AnalysisReport, ReplayScenarioId, SupportedChain } from '../types/index';
 
 const CHAINS: SupportedChain[] = [
@@ -36,16 +45,62 @@ const Analyze = () => {
   const [allowedContract, setAllowedContract] = useState('0x7a250d5630b4cf539739df2c5dacb4c659f2488d');
   const [requireIntent, setRequireIntent] = useState(false);
   const [executionMode, setExecutionMode] = useState<'local' | 'api'>('local');
+  const [apiOnline, setApiOnline] = useState(false);
+  const [savedPolicies, setSavedPolicies] = useState<PolicyDTO[]>([]);
   const [history, setHistory] = useState<ScanHistoryEntry[]>(() => loadScanHistory());
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+  const apiBase = getApiBase();
 
-  const persistAndOpen = (report: AnalysisReport) => {
+  useEffect(() => {
+    let active = true;
+    const syncBackend = async () => {
+      try {
+        await fetchHealth();
+        if (!active) return;
+        setApiOnline(true);
+        setExecutionMode('api');
+
+        const [scansRes, policiesRes] = await Promise.all([
+          fetchScans(12),
+          fetchPolicies(),
+        ]);
+        if (!active) return;
+        setSavedPolicies(policiesRes.policies);
+        if (scansRes.scans.length > 0) {
+          setHistory(scansRes.scans.map((s) => ({ id: s.id, report: s.report })));
+        }
+      } catch {
+        if (active) setApiOnline(false);
+      }
+    };
+    void syncBackend();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistAndOpen = (report: AnalysisReport, scanId?: string) => {
     localStorage.setItem('guardianx_last_report', JSON.stringify(report));
     setHistory(saveReportToHistory(report));
-    navigate('/result', { state: { report } });
+    navigate(scanId ? `/result?id=${encodeURIComponent(scanId)}` : '/result', {
+      state: { report, scanId },
+    });
+  };
+
+  const applySavedPolicy = (pol: PolicyDTO) => {
+    setShowPolicy(true);
+    if (pol.maxSlippageBps !== undefined) {
+      setMaxSlippageBps(String(pol.maxSlippageBps));
+    }
+    if (pol.requireNaturalLanguageIntent !== undefined) {
+      setRequireIntent(pol.requireNaturalLanguageIntent);
+    }
+    if (pol.allowedContracts && pol.allowedContracts.length > 0) {
+      setEnforceAllowlist(true);
+      setAllowedContract(pol.allowedContracts[0]);
+    }
   };
 
   const applyPreset = (preset: 'safe' | 'injection' | 'upgrade') => {
@@ -91,28 +146,23 @@ const Analyze = () => {
 
     setIsLoading(true);
     try {
-      let report: AnalysisReport;
       if (executionMode === 'api') {
-        const response = await fetch(`${apiBase}/api/analyze`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chain,
-            txHash: txHash.trim() || undefined,
-            targetContract: targetContract.trim(),
-            txData: txData.trim() || '0x',
-            naturalLanguageObjective: objective.trim() || undefined,
-            slippageBps,
-            policy,
-          }),
+        const res = await postAnalyze({
+          chain,
+          txHash: txHash.trim() || undefined,
+          targetContract: targetContract.trim(),
+          txData: txData.trim() || '0x',
+          naturalLanguageObjective: objective.trim() || undefined,
+          slippageBps,
+          policy: {
+            maxSlippageBps: policy.maxSlippageBps,
+            requireNaturalLanguageIntent: policy.requireNaturalLanguageIntent,
+            allowedContracts: policy.allowedContracts,
+          },
         });
-        const data = await response.json().catch(() => null);
-        if (!response.ok) {
-          throw new Error(data?.error || `API returned HTTP ${response.status}`);
-        }
-        report = data as AnalysisReport;
+        persistAndOpen(res, res.scanId);
       } else {
-        report = await sharedAnalyzer.analyze({
+        const report = await sharedAnalyzer.analyze({
           chain,
           txHash: txHash.trim() || undefined,
           from: '0x000000000000000000000000000000000000cafe',
@@ -122,9 +172,8 @@ const Analyze = () => {
           naturalLanguageObjective: objective.trim() || undefined,
           slippageBps,
         }, { policy });
+        persistAndOpen(report);
       }
-
-      persistAndOpen(report);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Simulation failed.');
     } finally {
@@ -136,8 +185,13 @@ const Analyze = () => {
     setError(null);
     setIsLoading(true);
     try {
-      const report = await sharedAnalyzer.replayExploit(scenarioId);
-      persistAndOpen(report);
+      if (executionMode === 'api') {
+        const res = await postAnalyze({ scenario: scenarioId });
+        persistAndOpen(res, res.scanId);
+      } else {
+        const report = await sharedAnalyzer.replayExploit(scenarioId);
+        persistAndOpen(report);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Replay failed.');
     } finally {
@@ -311,6 +365,21 @@ const Analyze = () => {
                 </button>
                 {showPolicy && (
                   <div className="px-4 pb-4 pt-3 border-t border-slate-800/80 space-y-4 text-xs">
+                    {savedPolicies.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-800/70">
+                        <span className="text-[11px] font-mono text-slate-500">Saved:</span>
+                        {savedPolicies.map((pol) => (
+                          <button
+                            key={pol.id}
+                            type="button"
+                            onClick={() => applySavedPolicy(pol)}
+                            className="px-2.5 py-1 rounded-md bg-violet-500/10 border border-violet-500/25 text-violet-300 hover:bg-violet-500/20 transition-colors"
+                          >
+                            {pol.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="grid sm:grid-cols-2 gap-3">
                       <div>
                         <label htmlFor="max-slippage" className="block text-slate-400 mb-1.5">
@@ -410,7 +479,9 @@ const Analyze = () => {
                   </button>
                 </div>
                 <span className="text-[11px] font-mono text-slate-400">
-                  {executionMode === 'local' ? 'Instant offline simulation' : `POST ${apiBase || ''}/api/analyze`}
+                  {executionMode === 'local'
+                    ? 'Instant offline simulation'
+                    : `${apiOnline ? 'Connected · DB persisted' : 'API mode'} · POST ${apiBase || ''}/api/analyze`}
                 </span>
               </div>
 
@@ -494,8 +565,15 @@ const Analyze = () => {
               </h2>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   clearScanHistory();
+                  if (apiOnline) {
+                    try {
+                      await clearAllScans();
+                    } catch {
+                      // Ignore auth/network failures when clearing local view
+                    }
+                  }
                   setHistory([]);
                 }}
                 className="gx-btn-ghost text-xs px-2.5 py-1 hover:text-rose-300 hover:bg-rose-500/10"
@@ -511,7 +589,10 @@ const Analyze = () => {
                   type="button"
                   onClick={() => {
                     localStorage.setItem('guardianx_last_report', JSON.stringify(entry.report));
-                    navigate('/result', { state: { report: entry.report } });
+                    const isBackendId = entry.id.startsWith('scan-');
+                    navigate(isBackendId ? `/result?id=${encodeURIComponent(entry.id)}` : '/result', {
+                      state: { report: entry.report, scanId: isBackendId ? entry.id : undefined },
+                    });
                   }}
                   className="group gx-card-sub w-full text-left flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs hover:border-sky-500/40 hover:bg-slate-900/90 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/50"
                 >

@@ -10,8 +10,10 @@ import {
   FileCode2,
   Radio,
   Download,
+  Share2,
 } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { fetchScanById } from '../utils/api';
 import type { AnalysisReport, Severity } from '../types/index';
 
 function isValidReport(raw: unknown): raw is AnalysisReport {
@@ -42,15 +44,34 @@ const SEVERITY_BADGE: Record<Severity, string> = {
 
 const Result = () => {
   const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const scanId = searchParams.get('id');
   const [report, setReport] = useState<AnalysisReport | null>(null);
   const [copiedPoE, setCopiedPoE] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     const stateReport = (location.state as { report?: unknown } | null)?.report;
     if (isValidReport(stateReport)) {
       setReport(stateReport);
       return;
+    }
+
+    if (scanId) {
+      fetchScanById(scanId)
+        .then((stored) => {
+          if (active && isValidReport(stored.report)) {
+            setReport(stored.report);
+          }
+        })
+        .catch(() => {
+          if (active) setReport(null);
+        });
+      return () => {
+        active = false;
+      };
     }
 
     try {
@@ -68,7 +89,11 @@ const Result = () => {
       localStorage.removeItem('guardianx_last_report');
       setReport(null);
     }
-  }, [location.state]);
+
+    return () => {
+      active = false;
+    };
+  }, [location.state, scanId]);
 
   if (!report) {
     return (
@@ -169,14 +194,34 @@ const Result = () => {
                 {report.chain.toUpperCase()}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={handleDownloadJson}
-              className="gx-btn-secondary text-xs px-3.5 py-2 rounded-lg"
-            >
-              <Download className="h-3.5 w-3.5 text-sky-400" />
-              Export JSON
-            </button>
+            <div className="flex items-center gap-2">
+              {scanId && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(window.location.href);
+                      setCopiedLink(true);
+                      setTimeout(() => setCopiedLink(false), 2000);
+                    } catch {
+                      setCopyError('Clipboard blocked by browser.');
+                    }
+                  }}
+                  className="gx-btn-secondary text-xs px-3.5 py-2 rounded-lg"
+                >
+                  {copiedLink ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Share2 className="h-3.5 w-3.5 text-violet-400" />}
+                  {copiedLink ? 'Link Copied' : 'Share Link'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleDownloadJson}
+                className="gx-btn-secondary text-xs px-3.5 py-2 rounded-lg"
+              >
+                <Download className="h-3.5 w-3.5 text-sky-400" />
+                Export JSON
+              </button>
+            </div>
           </div>
           <p className="text-xs font-mono text-slate-400 mt-2 break-all">
             Target: {report.targetContract}

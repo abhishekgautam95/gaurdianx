@@ -1,4 +1,5 @@
 import { DEFAULT_MEV_BUILDERS } from '../src/relays/multiBuilderBroadcaster.ts';
+import { getPlatformStats } from '../server/store.ts';
 import {
   SUPPORTED_CHAINS,
   applyCorsHeaders,
@@ -28,14 +29,21 @@ export default function handler(req: ApiRequestLike, res: ApiResponseLike) {
   const liveRpcChains = SUPPORTED_CHAINS.filter(
     (chain) => chain !== 'solana' && resolveChainRpcUrls(chain).length > 0
   );
+  const stats = getPlatformStats();
 
   return res.status(200).json({
     status: 'OK',
-    service: 'GuardianX Serverless Engine',
+    service: 'GuardianX Fullstack Security Engine',
     version: '2.2.0',
     mode: liveRpcChains.length > 0 ? 'live-rpc-enabled' : 'deterministic-poe-demo',
+    authRequired: Boolean(process.env.GUARDIANX_API_KEY?.trim()),
     liveRpcChains,
     supportedChains: SUPPORTED_CHAINS,
+    database: {
+      scans: stats.totalScans,
+      activeMonitors: stats.activeMonitors,
+      savedPolicies: stats.savedPolicies,
+    },
     builders: DEFAULT_MEV_BUILDERS.map((b) => ({
       builder: b.builder,
       endpoint: b.endpoint,

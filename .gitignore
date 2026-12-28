@@ -11,6 +11,7 @@ node_modules
 dist
 dist-sdk
 dist-ssr
+data
 *.local
 
 # Editor directories and files

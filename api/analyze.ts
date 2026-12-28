@@ -2,11 +2,13 @@ import { TransactionAnalyzer } from '../src/core/transactionAnalyzer.ts';
 import { BuiltInInvariants } from '../src/core/invariantEngine.ts';
 import { EvmRpcForkAdapter } from '../src/core/evmRpcForkAdapter.ts';
 import { ResilientRpcManager } from '../src/providers/resilientRpcManager.ts';
+import { saveScan } from '../server/store.ts';
 import type { AnalysisReport, SupportedChain } from '../src/types/index.ts';
 import {
   applyCorsHeaders,
   applySecurityHeaders,
   checkRateLimit,
+  parseRequestBody,
   resolveChainRpcUrls,
   validateApiAnalyzeBody,
   type ApiRequestLike,
@@ -30,7 +32,7 @@ function createAnalyzerForRequest(chain: SupportedChain, targetContract: string)
 
 export interface ApiAnalyzeResponse {
   status: number;
-  payload: AnalysisReport | { error: string };
+  payload: (AnalysisReport & { scanId?: string }) | { error: string };
 }
 
 export async function analyzePayload(body: unknown): Promise<ApiAnalyzeResponse> {
@@ -39,27 +41,28 @@ export async function analyzePayload(body: unknown): Promise<ApiAnalyzeResponse>
     return { status: 400, payload: { error: error ?? 'Invalid request payload.' } };
   }
 
+  let report: AnalysisReport;
   if (value.scenario) {
-    const report = await defaultAnalyzer.replayExploit(value.scenario);
-    return { status: 200, payload: report };
+    report = await defaultAnalyzer.replayExploit(value.scenario);
+  } else {
+    const analyzer = createAnalyzerForRequest(value.chain, value.targetContract);
+    report = await analyzer.analyze({
+      chain: value.chain,
+      txHash: value.txHash,
+      from: value.from,
+      to: value.targetContract,
+      data: value.txData,
+      valueWei: value.valueWei,
+      naturalLanguageObjective: value.naturalLanguageObjective,
+      slippageBps: value.slippageBps,
+    }, {
+      policy: value.policy,
+      blockTag: value.blockTag,
+    });
   }
 
-  const analyzer = createAnalyzerForRequest(value.chain, value.targetContract);
-  const report = await analyzer.analyze({
-    chain: value.chain,
-    txHash: value.txHash,
-    from: value.from,
-    to: value.targetContract,
-    data: value.txData,
-    valueWei: value.valueWei,
-    naturalLanguageObjective: value.naturalLanguageObjective,
-    slippageBps: value.slippageBps,
-  }, {
-    policy: value.policy,
-    blockTag: value.blockTag,
-  });
-
-  return { status: 200, payload: report };
+  const stored = saveScan(report);
+  return { status: 200, payload: { ...report, scanId: stored.id } };
 }
 
 export default async function handler(req: ApiRequestLike, res: ApiResponseLike) {
@@ -82,15 +85,7 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
     return res.status(429).json({ error: 'Too many requests. Please try again later.' });
   }
 
-  const parsedBody = typeof req.body === 'string'
-    ? (() => {
-        try {
-          return JSON.parse(req.body) as unknown;
-        } catch {
-          return null;
-        }
-      })()
-    : req.body;
+  const parsedBody = parseRequestBody(req);
 
   try {
     const { status, payload } = await analyzePayload(parsedBody);

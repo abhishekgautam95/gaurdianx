@@ -23,6 +23,9 @@
   ],
   "scripts": {
     "dev": "vite",
+    "dev:full": "node --experimental-strip-types server/dev.ts",
+    "server": "node --experimental-strip-types server/index.ts",
+    "start": "npm run build && node --experimental-strip-types server/index.ts",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "build:sdk": "tsc -p tsconfig.sdk.json && esbuild src/index.ts --bundle --format=esm --platform=neutral --outfile=dist-sdk/index.js && esbuild src/cli/index.ts --bundle --format=esm --platform=node --banner:js=\"#!/usr/bin/env node\" --outfile=dist-sdk/cli.js",
     "build": "npm run typecheck && npm run build:sdk && vite build",

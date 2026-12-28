@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { AgentPolicy, ReplayScenarioId, SupportedChain } from '../src/types/index.ts';
 
 export const SUPPORTED_CHAINS: readonly SupportedChain[] = [
@@ -32,6 +33,8 @@ const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 export interface ApiRequestLike {
   method?: string;
   body?: unknown;
+  query?: Record<string, string | string[] | undefined>;
+  url?: string;
   headers?: Record<string, string | string[] | undefined>;
   socket?: { remoteAddress?: string };
 }
@@ -92,7 +95,7 @@ export function applyCorsHeaders(
   const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
 
   res.setHeader('Access-Control-Allow-Methods', methods);
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key');
   res.setHeader('Vary', 'Origin');
 
   if (!origin) {
@@ -105,6 +108,126 @@ export function applyCorsHeaders(
   }
 
   return false;
+}
+
+/**
+ * Optional API key guard for mutating endpoints. When GUARDIANX_API_KEY is unset,
+ * requests pass freely (convenient for local dev / public demo sandboxes).
+ */
+export function verifyApiKey(req: ApiRequestLike): boolean {
+  const configured = process.env.GUARDIANX_API_KEY?.trim();
+  if (!configured) return true;
+
+  const rawHeader = req.headers?.['x-api-key'];
+  const provided = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  if (!provided) return false;
+
+  const expectedBuf = Buffer.from(configured, 'utf8');
+  const providedBuf = Buffer.from(provided.trim(), 'utf8');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+export function getQueryParam(req: ApiRequestLike, key: string): string | undefined {
+  const fromQuery = req.query?.[key];
+  if (typeof fromQuery === 'string' && fromQuery.trim()) return fromQuery.trim();
+  if (Array.isArray(fromQuery) && fromQuery[0]?.trim()) return fromQuery[0].trim();
+
+  if (req.url) {
+    try {
+      const parsed = new URL(req.url, 'http://localhost');
+      const val = parsed.searchParams.get(key);
+      if (val?.trim()) return val.trim();
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function parseRequestBody(req: ApiRequestLike): unknown {
+  if (typeof req.body === 'string') {
+    try {
+      return JSON.parse(req.body) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  return req.body;
+}
+
+export function validatePolicyObject(
+  rawInput: unknown,
+  chain: SupportedChain = 'ethereum'
+): { value?: AgentPolicy; error?: string } {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return { error: 'policy must be a JSON object.' };
+  }
+  const rawPolicy = rawInput as Record<string, unknown>;
+  const policy: AgentPolicy = {};
+
+  if (rawPolicy.maxSlippageBps !== undefined) {
+    if (
+      typeof rawPolicy.maxSlippageBps !== 'number'
+      || !Number.isFinite(rawPolicy.maxSlippageBps)
+      || rawPolicy.maxSlippageBps < 0
+      || rawPolicy.maxSlippageBps > 10_000
+    ) {
+      return { error: 'Invalid policy.maxSlippageBps (expected number between 0 and 10000).' };
+    }
+    policy.maxSlippageBps = rawPolicy.maxSlippageBps;
+  }
+
+  if (rawPolicy.requireNaturalLanguageIntent !== undefined) {
+    if (typeof rawPolicy.requireNaturalLanguageIntent !== 'boolean') {
+      return { error: 'Invalid policy.requireNaturalLanguageIntent (expected boolean).' };
+    }
+    policy.requireNaturalLanguageIntent = rawPolicy.requireNaturalLanguageIntent;
+  }
+
+  if (rawPolicy.maxSingleTransferWei !== undefined) {
+    const parsed = parseUintBigInt(rawPolicy.maxSingleTransferWei, 'policy.maxSingleTransferWei');
+    if (parsed.error) return { error: parsed.error };
+    policy.maxSingleTransferWei = parsed.value;
+  }
+
+  if (rawPolicy.maxDailySpendWei !== undefined) {
+    const parsed = parseUintBigInt(rawPolicy.maxDailySpendWei, 'policy.maxDailySpendWei');
+    if (parsed.error) return { error: parsed.error };
+    policy.maxDailySpendWei = parsed.value;
+  }
+
+  if (rawPolicy.allowedContracts !== undefined) {
+    if (!Array.isArray(rawPolicy.allowedContracts)) {
+      return { error: 'policy.allowedContracts must be an array of addresses.' };
+    }
+    const list = rawPolicy.allowedContracts.slice(0, 50);
+    for (const addr of list) {
+      if (typeof addr !== 'string' || (chain !== 'solana' && !EVM_ADDRESS_REGEX.test(addr.trim()))) {
+        return { error: `Invalid address in policy.allowedContracts: ${String(addr)}` };
+      }
+    }
+    policy.allowedContracts = list.map((addr) => addr.trim());
+  }
+
+  if (rawPolicy.blockedSelectors !== undefined) {
+    if (!Array.isArray(rawPolicy.blockedSelectors)) {
+      return { error: 'policy.blockedSelectors must be an array of 4-byte hex selectors.' };
+    }
+    const list = rawPolicy.blockedSelectors.slice(0, 50);
+    for (const sel of list) {
+      if (typeof sel !== 'string' || !EVM_SELECTOR_REGEX.test(sel.trim())) {
+        return { error: `Invalid selector in policy.blockedSelectors (expected 0x + 8 hex chars): ${String(sel)}` };
+      }
+    }
+    policy.blockedSelectors = list.map((sel) => sel.trim().toLowerCase());
+  }
+
+  return { value: policy };
+}
+
+export function isValidEvmAddress(address: string): boolean {
+  return EVM_ADDRESS_REGEX.test(address.trim());
 }
 
 const CHAIN_RPC_ENV_PREFIX: Record<Exclude<SupportedChain, 'solana'>, string> = {
@@ -311,63 +434,11 @@ export function validateApiAnalyzeBody(
 
   let policy: AgentPolicy | undefined;
   if (input.policy !== undefined) {
-    if (!input.policy || typeof input.policy !== 'object' || Array.isArray(input.policy)) {
-      return { error: 'policy must be a JSON object.' };
+    const validatedPolicy = validatePolicyObject(input.policy, chain);
+    if (validatedPolicy.error) {
+      return { error: validatedPolicy.error };
     }
-    const rawPolicy = input.policy as Record<string, unknown>;
-    policy = {};
-
-    if (rawPolicy.maxSlippageBps !== undefined) {
-      if (typeof rawPolicy.maxSlippageBps !== 'number' || !Number.isFinite(rawPolicy.maxSlippageBps) || rawPolicy.maxSlippageBps < 0 || rawPolicy.maxSlippageBps > 10_000) {
-        return { error: 'Invalid policy.maxSlippageBps (expected number between 0 and 10000).' };
-      }
-      policy.maxSlippageBps = rawPolicy.maxSlippageBps;
-    }
-
-    if (rawPolicy.requireNaturalLanguageIntent !== undefined) {
-      if (typeof rawPolicy.requireNaturalLanguageIntent !== 'boolean') {
-        return { error: 'Invalid policy.requireNaturalLanguageIntent (expected boolean).' };
-      }
-      policy.requireNaturalLanguageIntent = rawPolicy.requireNaturalLanguageIntent;
-    }
-
-    if (rawPolicy.maxSingleTransferWei !== undefined) {
-      const parsed = parseUintBigInt(rawPolicy.maxSingleTransferWei, 'policy.maxSingleTransferWei');
-      if (parsed.error) return { error: parsed.error };
-      policy.maxSingleTransferWei = parsed.value;
-    }
-
-    if (rawPolicy.maxDailySpendWei !== undefined) {
-      const parsed = parseUintBigInt(rawPolicy.maxDailySpendWei, 'policy.maxDailySpendWei');
-      if (parsed.error) return { error: parsed.error };
-      policy.maxDailySpendWei = parsed.value;
-    }
-
-    if (rawPolicy.allowedContracts !== undefined) {
-      if (!Array.isArray(rawPolicy.allowedContracts)) {
-        return { error: 'policy.allowedContracts must be an array of addresses.' };
-      }
-      const list = rawPolicy.allowedContracts.slice(0, 50);
-      for (const addr of list) {
-        if (typeof addr !== 'string' || (chain !== 'solana' && !EVM_ADDRESS_REGEX.test(addr.trim()))) {
-          return { error: `Invalid address in policy.allowedContracts: ${String(addr)}` };
-        }
-      }
-      policy.allowedContracts = list.map((addr) => addr.trim());
-    }
-
-    if (rawPolicy.blockedSelectors !== undefined) {
-      if (!Array.isArray(rawPolicy.blockedSelectors)) {
-        return { error: 'policy.blockedSelectors must be an array of 4-byte hex selectors.' };
-      }
-      const list = rawPolicy.blockedSelectors.slice(0, 50);
-      for (const sel of list) {
-        if (typeof sel !== 'string' || !EVM_SELECTOR_REGEX.test(sel.trim())) {
-          return { error: `Invalid selector in policy.blockedSelectors (expected 0x + 8 hex chars): ${String(sel)}` };
-        }
-      }
-      policy.blockedSelectors = list.map((sel) => sel.trim().toLowerCase());
-    }
+    policy = validatedPolicy.value;
   }
 
   return {

@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import Navbar from './components/Navbar';
 import Home from './pages/Home';
 import Analyze from './pages/Analyze';
+import Monitors from './pages/Monitors';
 import Result from './pages/Result';
 import { attachLiquidPointerTracking } from './utils/liquidPointer';
 
@@ -23,6 +24,7 @@ function App() {
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/analyze" element={<Analyze />} />
+          <Route path="/monitors" element={<Monitors />} />
           <Route path="/result" element={<Result />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
