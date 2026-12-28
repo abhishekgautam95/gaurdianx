@@ -16,6 +16,7 @@ export { ActiveMitigationEngine } from './core/circuitBreaker.ts';
 export { TransactionAnalyzer } from './core/transactionAnalyzer.ts';
 export {
   DANGEROUS_SELECTORS,
+  decodeMulticallCalls,
   detectPromptInjection,
   evaluateAgentTransaction,
   extractSelector,
@@ -39,10 +40,18 @@ export type { IKeySigner, SignablePayload, SignedPayload } from './signers/index
 export { ResilientRpcManager } from './providers/resilientRpcManager.ts';
 export {
   PrivateRelayBundleBuilder,
+  encodeAddressWord,
+  encodeUint256Word,
+  encodeSafeModuleCalldata,
   encodeMitigationAction,
+  isValidRawSignedTransactions,
   SELECTOR_PAUSE,
   SELECTOR_FREEZE_VAULT,
+  SELECTOR_TRIGGER_PAUSE,
+  SELECTOR_TRIGGER_FREEZE,
+  SELECTOR_PAUSE_AND_SWEEP,
   SELECTOR_SWEEP_NATIVE,
+  SELECTOR_SWEEP_ERC20,
 } from './relays/privateRelay.ts';
 export {
   MultiBuilderBroadcaster,

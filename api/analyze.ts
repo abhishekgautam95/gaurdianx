@@ -1,15 +1,32 @@
 import { TransactionAnalyzer } from '../src/core/transactionAnalyzer.ts';
-import type { AnalysisReport } from '../src/types/index.ts';
+import { BuiltInInvariants } from '../src/core/invariantEngine.ts';
+import { EvmRpcForkAdapter } from '../src/core/evmRpcForkAdapter.ts';
+import { ResilientRpcManager } from '../src/providers/resilientRpcManager.ts';
+import type { AnalysisReport, SupportedChain } from '../src/types/index.ts';
 import {
   applyCorsHeaders,
   applySecurityHeaders,
   checkRateLimit,
+  resolveChainRpcUrls,
   validateApiAnalyzeBody,
   type ApiRequestLike,
   type ApiResponseLike,
 } from './_security.ts';
 
-const analyzer = new TransactionAnalyzer();
+const defaultAnalyzer = new TransactionAnalyzer();
+
+function createAnalyzerForRequest(chain: SupportedChain, targetContract: string): TransactionAnalyzer {
+  if (chain === 'solana') return defaultAnalyzer;
+  const rpcUrls = resolveChainRpcUrls(chain);
+  if (rpcUrls.length === 0) return defaultAnalyzer;
+
+  const rpcManager = new ResilientRpcManager({ urls: rpcUrls });
+  const forkAdapter = new EvmRpcForkAdapter({ rpcManager });
+  return new TransactionAnalyzer({
+    forkAdapter,
+    invariants: [BuiltInInvariants.maxBalanceDrainPercentage(targetContract, 15)],
+  });
+}
 
 export interface ApiAnalyzeResponse {
   status: number;
@@ -22,18 +39,25 @@ export async function analyzePayload(body: unknown): Promise<ApiAnalyzeResponse>
     return { status: 400, payload: { error: error ?? 'Invalid request payload.' } };
   }
 
-  const report = value.scenario
-    ? await analyzer.replayExploit(value.scenario)
-    : await analyzer.analyze({
-        chain: value.chain,
-        txHash: value.txHash,
-        from: '0x000000000000000000000000000000000000cafe',
-        to: value.targetContract,
-        data: value.txData,
-        valueWei: 0n,
-        naturalLanguageObjective: value.naturalLanguageObjective,
-        slippageBps: value.slippageBps,
-      }, { policy: value.policy });
+  if (value.scenario) {
+    const report = await defaultAnalyzer.replayExploit(value.scenario);
+    return { status: 200, payload: report };
+  }
+
+  const analyzer = createAnalyzerForRequest(value.chain, value.targetContract);
+  const report = await analyzer.analyze({
+    chain: value.chain,
+    txHash: value.txHash,
+    from: value.from,
+    to: value.targetContract,
+    data: value.txData,
+    valueWei: value.valueWei,
+    naturalLanguageObjective: value.naturalLanguageObjective,
+    slippageBps: value.slippageBps,
+  }, {
+    policy: value.policy,
+    blockTag: value.blockTag,
+  });
 
   return { status: 200, payload: report };
 }
@@ -68,6 +92,10 @@ export default async function handler(req: ApiRequestLike, res: ApiResponseLike)
       })()
     : req.body;
 
-  const { status, payload } = await analyzePayload(parsedBody);
-  return res.status(status).json(payload);
+  try {
+    const { status, payload } = await analyzePayload(parsedBody);
+    return res.status(status).json(payload);
+  } catch {
+    return res.status(500).json({ error: 'Internal analysis error.' });
+  }
 }

@@ -104,10 +104,20 @@ export function createGuardianWallet<TClient extends WalletClientLike>(
         throw new GuardianFirewallError(evaluation.blockedReasons);
       }
 
-      const txHash = await options.client.sendTransaction(request);
+      // Reserve spend synchronously before awaiting RPC/wallet so concurrent calls cannot exceed the daily cap
+      const reservedWindowStartMs = windowStartMs;
       dailySpentWei += valueWei;
       options.onSpendUpdated?.({ windowStartMs, spentWei: dailySpentWei });
-      return txHash;
+
+      try {
+        return await options.client.sendTransaction(request);
+      } catch (err) {
+        if (windowStartMs === reservedWindowStartMs) {
+          dailySpentWei = dailySpentWei >= valueWei ? dailySpentWei - valueWei : 0n;
+          options.onSpendUpdated?.({ windowStartMs, spentWei: dailySpentWei });
+        }
+        throw err;
+      }
     },
   };
 }

@@ -23,14 +23,14 @@ interface IERC20Minimal {
 /**
  * @title GuardianXSafeModule
  * @notice Non-custodial Safe{Wallet} module restricting emergency operators to:
- *         1. Calling pause() (0x8456cb59) or freezeVault() (0x62a5af3b) on registered contracts.
+ *         1. Calling pause() (0x8456cb59) or freezeVault() (0xe9aa774f) on registered contracts.
  *         2. Sweeping native ETH or ERC-20 tokens strictly to the immutable SAFE_TREASURY.
- *         3. Optional guardian cooldown, atomic pause-and-sweep, and 2-step ownership transfer.
+ *         3. Per-action guardian cooldowns, atomic pause-and-sweep, and cancelable 2-step ownership transfer.
  *         Zero arbitrary calldata or DelegateCall operations are permitted.
  */
 contract GuardianXSafeModule {
-    bytes4 public constant SELECTOR_PAUSE = 0x8456cb59;
-    bytes4 public constant SELECTOR_FREEZE_VAULT = 0x62a5af3b;
+    bytes4 public constant SELECTOR_PAUSE = 0x8456cb59; // pause()
+    bytes4 public constant SELECTOR_FREEZE_VAULT = 0xe9aa774f; // freezeVault()
     uint256 public constant MAX_COOLDOWN_SECONDS = 7 days;
 
     address public immutable AVATAR;
@@ -41,12 +41,14 @@ contract GuardianXSafeModule {
 
     mapping(address => bool) public isGuardian;
     mapping(address => bool) public isProtectedTarget;
-    mapping(address => uint256) public lastActionAt;
+    mapping(address => mapping(bytes4 => uint256)) public lastActionAt;
+    mapping(address => uint256) public lastSweepAt;
 
     event GuardianUpdated(address indexed guardian, bool enabled);
     event TargetUpdated(address indexed target, bool enabled);
     event ActionCooldownUpdated(uint256 previousCooldown, uint256 newCooldown);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
+    event OwnershipTransferCancelled(address indexed previousOwner, address indexed cancelledPendingOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event EmergencyActionExecuted(address indexed target, bytes4 indexed selector, address indexed caller);
     event NativeSweptToTreasury(uint256 amount, address indexed caller);
@@ -119,6 +121,13 @@ contract GuardianXSafeModule {
         emit OwnershipTransferStarted(owner, newOwner);
     }
 
+    /// @notice Cancels a pending ownership transfer.
+    function cancelOwnershipTransfer() external onlyOwner {
+        address cancelled = pendingOwner;
+        pendingOwner = address(0);
+        emit OwnershipTransferCancelled(owner, cancelled);
+    }
+
     /// @notice Step 2 of 2-step ownership transfer.
     function acceptOwnership() external {
         if (msg.sender != pendingOwner) revert Unauthorized();
@@ -162,6 +171,7 @@ contract GuardianXSafeModule {
     ///         non-standard tokens (e.g. USDT not returning bool) work safely via Safe.
     function sweepERC20ToSafeTreasury(address token) external onlyGuardianOrOwner {
         if (token == address(0)) revert ZeroAddress();
+        _enforceSweepCooldown(token);
 
         (bool okRead, bytes memory ret) = token.staticcall(
             abi.encodeWithSelector(IERC20Minimal.balanceOf.selector, AVATAR)
@@ -170,6 +180,8 @@ contract GuardianXSafeModule {
 
         uint256 balance = abi.decode(ret, (uint256));
         if (balance == 0) revert ZeroBalance();
+
+        lastSweepAt[token] = block.timestamp;
 
         bytes memory data = abi.encodeWithSelector(
             IERC20Minimal.transfer.selector,
@@ -190,17 +202,26 @@ contract GuardianXSafeModule {
     // Internal Helpers
     // -------------------------------------------------------------------------
 
+    function _enforceSweepCooldown(address asset) internal view {
+        if (msg.sender != owner && actionCooldownSeconds > 0) {
+            uint256 last = lastSweepAt[asset];
+            if (last != 0 && block.timestamp < last + actionCooldownSeconds) {
+                revert CooldownActive(last + actionCooldownSeconds);
+            }
+        }
+    }
+
     function _executeAllowlisted(address target, bytes4 selector) internal {
         if (!isProtectedTarget[target]) revert TargetNotProtected();
 
         if (msg.sender != owner && actionCooldownSeconds > 0) {
-            uint256 last = lastActionAt[target];
+            uint256 last = lastActionAt[target][selector];
             if (last != 0 && block.timestamp < last + actionCooldownSeconds) {
                 revert CooldownActive(last + actionCooldownSeconds);
             }
         }
 
-        lastActionAt[target] = block.timestamp;
+        lastActionAt[target][selector] = block.timestamp;
 
         bool ok = ISafeAvatar(AVATAR).execTransactionFromModule(
             target,
@@ -214,8 +235,11 @@ contract GuardianXSafeModule {
 
     function _sweepNative(uint256 amount) internal {
         if (amount == 0) revert ZeroAmount();
+        _enforceSweepCooldown(address(0));
         uint256 available = AVATAR.balance;
         if (available < amount) revert InsufficientBalance(available, amount);
+
+        lastSweepAt[address(0)] = block.timestamp;
 
         bool ok = ISafeAvatar(AVATAR).execTransactionFromModule(
             SAFE_TREASURY,

@@ -4,6 +4,7 @@ import {
   applyCorsHeaders,
   applySecurityHeaders,
   checkRateLimit,
+  resolveChainRpcUrls,
   type ApiRequestLike,
   type ApiResponseLike,
 } from './_security.ts';
@@ -24,11 +25,16 @@ export default function handler(req: ApiRequestLike, res: ApiResponseLike) {
     return res.status(429).json({ error: 'Too many requests. Please try again later.' });
   }
 
+  const liveRpcChains = SUPPORTED_CHAINS.filter(
+    (chain) => chain !== 'solana' && resolveChainRpcUrls(chain).length > 0
+  );
+
   return res.status(200).json({
     status: 'OK',
     service: 'GuardianX Serverless Engine',
     version: '2.2.0',
-    mode: 'deterministic-poe-demo',
+    mode: liveRpcChains.length > 0 ? 'live-rpc-enabled' : 'deterministic-poe-demo',
+    liveRpcChains,
     supportedChains: SUPPORTED_CHAINS,
     builders: DEFAULT_MEV_BUILDERS.map((b) => ({
       builder: b.builder,

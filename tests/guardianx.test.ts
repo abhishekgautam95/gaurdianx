@@ -16,6 +16,7 @@ import {
   isUnlimitedApprove,
   isSetApprovalForAllTrue,
   isUnlimitedPermit,
+  decodeMulticallCalls,
   scanMulticallForDangerousSelectors,
   createGuardianWallet,
   GuardianFirewallError,
@@ -25,6 +26,12 @@ import {
   MultisigSafeSignerAdapter,
   ResilientRpcManager,
   PrivateRelayBundleBuilder,
+  encodeSafeModuleCalldata,
+  SELECTOR_FREEZE_VAULT,
+  SELECTOR_TRIGGER_PAUSE,
+  SELECTOR_PAUSE_AND_SWEEP,
+  SELECTOR_SWEEP_NATIVE,
+  SELECTOR_SWEEP_ERC20,
   MultiBuilderBroadcaster,
   createHttpBundleSubmitter,
   IncidentNotifier,
@@ -567,5 +574,245 @@ describe('9. Serverless API Handlers (api/health & api/analyze)', () => {
     resetRateLimitStore();
     assert.equal(checkRateLimit({ headers: { 'x-forwarded-for': '1.2.3.4' } }, mockRes, 1), true);
     assert.equal(checkRateLimit({ headers: { 'x-forwarded-for': '1.2.3.4' } }, mockRes, 1), false);
+  });
+});
+
+describe('10. Production Hardening Verification', () => {
+  it('encodes verified Safe module selectors and calldata accurately', () => {
+    assert.equal(SELECTOR_FREEZE_VAULT, '0xe9aa774f');
+    assert.equal(SELECTOR_TRIGGER_PAUSE, '0x3a671993');
+    assert.equal(SELECTOR_PAUSE_AND_SWEEP, '0xf1c77042');
+    assert.equal(SELECTOR_SWEEP_NATIVE, '0x19db51be');
+    assert.equal(SELECTOR_SWEEP_ERC20, '0x8895fd56');
+
+    const pauseOnly = encodeSafeModuleCalldata({ targetContract: VAULT, actions: ['pause'] });
+    assert.ok(pauseOnly.startsWith(SELECTOR_TRIGGER_PAUSE));
+    assert.equal(pauseOnly.length, 10 + 64);
+
+    const atomic = encodeSafeModuleCalldata({
+      targetContract: VAULT,
+      actions: ['pause', 'sweepToSafeTreasury'],
+      sweepAmountWei: 5n * ETH,
+    });
+    assert.ok(atomic.startsWith(SELECTOR_PAUSE_AND_SWEEP));
+    assert.equal(atomic.length, 10 + 128);
+
+    assert.throws(() => generateSafeModuleManifest({ owner: '0x0000000000000000000000000000000000000000' }));
+  });
+
+  it('rejects dry-run placeholder strings when requireRawHexTransactions is enabled', async () => {
+    const builder = new PrivateRelayBundleBuilder();
+    const dryBundle = builder.buildBundle({
+      targetContract: VAULT,
+      actions: ['pause'],
+      signature: '0xdeadbeef',
+    });
+    assert.equal(dryBundle.isDryRun, true);
+
+    const strictSubmit = createHttpBundleSubmitter({
+      requireRawHexTransactions: true,
+      fetchImpl: async () => {
+        throw new Error('should not be called for invalid bundle');
+      },
+    });
+    const rejected = await strictSubmit(
+      { builder: 'Flashbots Protect', endpoint: 'https://relay.example', baselineLatencyMs: 1 },
+      dryBundle
+    );
+    assert.equal(rejected.accepted, false);
+    assert.match(rejected.error ?? '', /non-RLP/);
+
+    const liveBundle = builder.buildBundle({
+      targetContract: VAULT,
+      actions: ['pause'],
+      signature: '0xdeadbeef',
+      signedTransactions: ['0x02f86b0180843b9aca00'],
+    });
+    assert.equal(liveBundle.isDryRun, false);
+  });
+
+  it('signs Safe module calldata and survives failing alert webhooks', async () => {
+    let signedTarget = '';
+    let signedData = '';
+    const safeModule = '0x0000000000000000000000000000000000005afe';
+
+    const engine = new ActiveMitigationEngine({
+      safeModuleAddress: safeModule,
+      signer: {
+        signerType: 'kms',
+        getAddress: async () => CALLER,
+        signTransactionPayload: async (payload) => {
+          signedTarget = payload.target;
+          signedData = payload.data;
+          return {
+            signature: '0x1234',
+            signerAddress: CALLER,
+            signerType: 'kms',
+            payloadHash: '0xabcd',
+          };
+        },
+      },
+      notifier: new IncidentNotifier({
+        discordWebhookUrl: 'https://discord.invalid/webhook',
+        fetchImpl: async () => {
+          throw new Error('webhook down');
+        },
+      }),
+    });
+
+    const result = await engine.execute({
+      tx: { chain: 'ethereum', from: CALLER, to: VAULT, data: '0x853828b6', valueWei: 0n },
+      riskScore: 95,
+      hasConfirmedPoE: true,
+      flags: ['critical'],
+      sweepAmountWei: 2n * ETH,
+    });
+    assert.equal(result.riskTier, 3);
+    assert.equal(signedTarget, safeModule);
+    assert.ok(signedData.startsWith(SELECTOR_PAUSE_AND_SWEEP));
+  });
+
+  it('ABI-decodes multicall(bytes[]) and catches hidden approve(MAX_UINT256) without false positives', () => {
+    // ABI-encode multicall(bytes[]) containing 1 call: approve(spender, MAX_UINT256)
+    const maxApproveInner = `095ea7b3${'0'.repeat(24)}${'1'.repeat(40)}${'f'.repeat(64)}`; // 68 bytes = 0x44
+    const paddedInner = maxApproveInner.padEnd(192, '0'); // padded to 96 bytes (3 words)
+    const multicallApprove = [
+      '0xac9650d8',
+      '0'.repeat(62) + '20', // offset to bytes[] = 32
+      '0'.repeat(63) + '1', // count = 1
+      '0'.repeat(62) + '20', // offset to element 0 = 32
+      '0'.repeat(62) + '44', // length = 68 bytes
+      paddedInner,
+    ].join('');
+
+    const decoded = decodeMulticallCalls(multicallApprove);
+    assert.ok(decoded);
+    assert.equal(decoded.length, 1);
+    assert.equal(scanMulticallForDangerousSelectors(multicallApprove), '0x095ea7b3');
+
+    const res = evaluateAgentTransaction({
+      chain: 'ethereum',
+      from: CALLER,
+      to: VAULT,
+      data: multicallApprove,
+      valueWei: 0n,
+    });
+    assert.equal(res.allowed, false);
+    assert.match(res.dangerousSelector ?? '', /multicall -> approve/);
+
+    // Benign ABI-encoded call whose bytes happen to contain "f2fde38b" inside an address arg must pass
+    const benignSwapInner = `7ff36ab5${'0'.repeat(24)}f2fde38b${'1'.repeat(32)}`; // 36 bytes = 0x24
+    const multicallBenign = [
+      '0xac9650d8',
+      '0'.repeat(62) + '20',
+      '0'.repeat(63) + '1',
+      '0'.repeat(62) + '20',
+      '0'.repeat(62) + '24',
+      benignSwapInner.padEnd(128, '0'),
+    ].join('');
+    assert.equal(scanMulticallForDangerousSelectors(multicallBenign), null);
+  });
+
+  it('prevents concurrent daily spend cap races and rolls back on send failure', async () => {
+    let releaseFirst!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callNum = 0;
+
+    const wallet = createGuardianWallet({
+      client: {
+        account: { address: CALLER },
+        sendTransaction: async () => {
+          callNum += 1;
+          if (callNum === 1) {
+            await firstStarted;
+            return '0xtx1';
+          }
+          throw new Error('rpc rejected');
+        },
+      },
+      policy: { maxDailySpendWei: 1n * ETH },
+    });
+
+    const p1 = wallet.sendTransaction({ to: VAULT, value: 1n * ETH, data: '0x7ff36ab5' });
+    // Second concurrent call sees the reserved spend immediately and is blocked!
+    await assert.rejects(
+      () => wallet.sendTransaction({ to: VAULT, value: 1n * ETH, data: '0x7ff36ab5' }),
+      GuardianFirewallError
+    );
+    releaseFirst();
+    assert.equal(await p1, '0xtx1');
+    assert.equal(wallet.getDailySpentWei(), 1n * ETH);
+
+    // Failed sendTransaction rolls back reserved spend
+    wallet.resetDailySpend();
+    await assert.rejects(
+      () => wallet.sendTransaction({ to: VAULT, value: 1n * ETH, data: '0x7ff36ab5' }),
+      /rpc rejected/
+    );
+    assert.equal(wallet.getDailySpentWei(), 0n);
+  });
+
+  it('supports ResilientRpcManager failover and block resolution in EvmRpcForkAdapter', async () => {
+    const manager = new ResilientRpcManager({
+      urls: ['https://rpc.primary-down', 'https://rpc.healthy'],
+      fetchImpl: async (url, init) => {
+        if (String(url).includes('primary-down')) {
+          throw new Error('503');
+        }
+        const parsed = JSON.parse(String(init?.body)) as { method: string };
+        if (parsed.method === 'eth_blockNumber') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x1406f40' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            pre: { [VAULT]: { balance: `0x${(10n * ETH).toString(16)}` } },
+            post: { [VAULT]: { balance: '0x0' } },
+          },
+        }), { status: 200 });
+      },
+    });
+
+    const adapter = new EvmRpcForkAdapter({ rpcManager: manager });
+    const { preState } = await adapter.traceTransactionDiff(
+      { chain: 'ethereum', from: CALLER, to: VAULT, data: '0x12345678', valueWei: 0n },
+      'latest'
+    );
+    assert.equal(preState.blockNumber, 21000000);
+  });
+
+  it('validates strict API fields (from, valueWei, policy.blockedSelectors, policy.maxSingleTransferWei)', async () => {
+    const badFrom = await analyzePayload({ chain: 'ethereum', from: 'bad', targetContract: VAULT, txData: '0x' });
+    assert.equal(badFrom.status, 400);
+
+    const badValue = await analyzePayload({ chain: 'ethereum', valueWei: '-5', targetContract: VAULT, txData: '0x' });
+    assert.equal(badValue.status, 400);
+
+    const badSelector = await analyzePayload({
+      chain: 'ethereum',
+      targetContract: VAULT,
+      txData: '0x',
+      policy: { blockedSelectors: ['not-a-selector'] },
+    });
+    assert.equal(badSelector.status, 400);
+
+    const validPolicy = await analyzePayload({
+      chain: 'ethereum',
+      from: CALLER,
+      valueWei: String(2n * ETH),
+      targetContract: VAULT,
+      txData: '0x7ff36ab5',
+      policy: {
+        maxSingleTransferWei: String(1n * ETH),
+        blockedSelectors: ['0x7ff36ab5'],
+      },
+    });
+    assert.equal(validPolicy.status, 200);
+    assert.ok('agentFirewall' in validPolicy.payload);
+    assert.equal(validPolicy.payload.agentFirewall.allowed, false);
+    assert.ok(validPolicy.payload.agentFirewall.policyViolations.length >= 1);
   });
 });

@@ -1,5 +1,5 @@
 import type { RelayBuilderStatus } from '../types/index.ts';
-import type { PrivateBundle } from './privateRelay.ts';
+import { isValidRawSignedTransactions, type PrivateBundle } from './privateRelay.ts';
 
 export interface BuilderConfig {
   builder: RelayBuilderStatus['builder'];
@@ -23,6 +23,8 @@ export type BuilderSubmitFn = (builder: BuilderConfig, bundle: PrivateBundle) =>
 export interface HttpBundleSubmitOptions {
   /** Optional callback returning an `X-Flashbots-Signature` header (`<address>:<signature>`). */
   getFlashbotsSignature?: (body: string, builder: BuilderConfig) => Promise<string>;
+  /** When true (recommended for live relays), rejects dry-run placeholder strings before hitting HTTP endpoints. */
+  requireRawHexTransactions?: boolean;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -34,8 +36,16 @@ export interface HttpBundleSubmitOptions {
 export function createHttpBundleSubmitter(options: HttpBundleSubmitOptions = {}): BuilderSubmitFn {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? 5_000;
+  const requireRawHex = options.requireRawHexTransactions ?? false;
 
   return async (builder, bundle) => {
+    if (requireRawHex && !isValidRawSignedTransactions(bundle.signedTransactions)) {
+      return {
+        accepted: false,
+        error: 'Bundle contains non-RLP dry-run transactions; provide raw signed EIP-1559 hex payloads for live relays.',
+      };
+    }
+
     const blockHex = bundle.targetBlockNumber > 0
       ? `0x${bundle.targetBlockNumber.toString(16)}`
       : '0x0';

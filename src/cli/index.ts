@@ -62,7 +62,7 @@ async function runListener(args: string[]): Promise<void> {
   const maxCycles = maxCyclesRaw ? Math.max(1, Number(maxCyclesRaw)) : Infinity;
 
   const rpcManager = new ResilientRpcManager({ urls });
-  const forkAdapter = new EvmRpcForkAdapter({ rpcUrl: primaryRpc });
+  const forkAdapter = new EvmRpcForkAdapter({ rpcManager });
   const invariants = target ? [BuiltInInvariants.maxBalanceDrainPercentage(target, 15)] : [];
   const analyzer = new TransactionAnalyzer({ forkAdapter, invariants });
 

@@ -11,9 +11,14 @@ inputs:
 runs:
   using: 'composite'
   steps:
+    - name: Set up Node.js 24
+      uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+
     - name: Run GuardianX simulation gate
       shell: bash
       run: |
-        node --experimental-strip-types src/cli/index.ts simulate \
+        node --experimental-strip-types "${{ github.action_path }}/src/cli/index.ts" simulate \
           --scenario "${{ inputs.scenario }}" \
           --target "${{ inputs.target-contract }}"

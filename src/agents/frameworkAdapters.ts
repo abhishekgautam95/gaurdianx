@@ -20,7 +20,10 @@ export interface GuardableTool<TInput extends GuardableToolInput, TOutput> {
 export interface ToolGuardrailOptions {
   agentId: string;
   chain?: SupportedChain;
+  from?: string;
   policy?: AgentPolicy;
+  getDailySpentWei?: () => bigint;
+  onBlocked?: (reasons: string[], input: GuardableToolInput) => void;
 }
 
 /**
@@ -46,20 +49,21 @@ export function withGuardianToolGuardrails<TInput extends GuardableToolInput, TO
       const check = evaluateAgentTransaction(
         {
           chain,
-          from: `0x0000000000000000000000000000000000000000`,
+          from: options.from ?? '0x0000000000000000000000000000000000000000',
           to: target,
           data: input.data ?? '0x',
           valueWei,
           slippageBps: input.slippageBps,
           naturalLanguageObjective: input.naturalLanguageObjective ?? tool.description,
         },
-        options.policy
+        options.policy,
+        { dailySpentWei: options.getDailySpentWei?.() }
       );
 
       if (!check.allowed) {
-        throw new GuardianFirewallError(
-          check.blockedReasons.map((reason) => `[agent:${options.agentId}] ${reason}`)
-        );
+        const reasons = check.blockedReasons.map((reason) => `[agent:${options.agentId}] ${reason}`);
+        options.onBlocked?.(reasons, input);
+        throw new GuardianFirewallError(reasons);
       }
 
       return tool.invoke(input);

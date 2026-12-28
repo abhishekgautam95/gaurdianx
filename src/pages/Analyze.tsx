@@ -17,6 +17,8 @@ const CHAINS: SupportedChain[] = [
   'solana',
 ];
 
+const sharedAnalyzer = new TransactionAnalyzer();
+
 const Analyze = () => {
   const navigate = useNavigate();
   const [tab, setTab] = useState<'firewall' | 'replay'>('firewall');
@@ -38,7 +40,6 @@ const Analyze = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const analyzer = new TransactionAnalyzer();
   const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
   const persistAndOpen = (report: AnalysisReport) => {
@@ -111,7 +112,7 @@ const Analyze = () => {
         }
         report = data as AnalysisReport;
       } else {
-        report = await analyzer.analyze({
+        report = await sharedAnalyzer.analyze({
           chain,
           txHash: txHash.trim() || undefined,
           from: '0x000000000000000000000000000000000000cafe',
@@ -135,7 +136,7 @@ const Analyze = () => {
     setError(null);
     setIsLoading(true);
     try {
-      const report = await analyzer.replayExploit(scenarioId);
+      const report = await sharedAnalyzer.replayExploit(scenarioId);
       persistAndOpen(report);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Replay failed.');

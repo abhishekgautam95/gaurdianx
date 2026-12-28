@@ -158,7 +158,21 @@ contract GuardianXSafeModuleTest is Test {
         assertEq(module.pendingOwner(), address(0));
     }
 
-    function test_GuardianCooldownEnforcedAndOwnerBypasses() public {
+    function test_CancelOwnershipTransfer() public {
+        vm.prank(owner);
+        module.transferOwnership(newOwner);
+        assertEq(module.pendingOwner(), newOwner);
+
+        vm.prank(owner);
+        module.cancelOwnershipTransfer();
+        assertEq(module.pendingOwner(), address(0));
+
+        vm.prank(newOwner);
+        vm.expectRevert(GuardianXSafeModule.Unauthorized.selector);
+        module.acceptOwnership();
+    }
+
+    function test_GuardianCooldownEnforcedPerActionAndOwnerBypasses() public {
         vm.warp(1_000_000);
         vm.prank(owner);
         module.setActionCooldown(1 hours);
@@ -166,18 +180,44 @@ contract GuardianXSafeModuleTest is Test {
         vm.prank(guardian);
         module.triggerEmergencyPause(vault);
 
+        // Same selector blocked during cooldown
         vm.prank(guardian);
         vm.expectRevert(abi.encodeWithSelector(GuardianXSafeModule.CooldownActive.selector, 1_000_000 + 1 hours));
         module.triggerEmergencyPause(vault);
 
+        // Different emergency selector (freezeVault) stays available
+        vm.prank(guardian);
+        module.triggerFreezeVault(vault);
+
         // Owner can bypass cooldown during emergencies
         vm.prank(owner);
-        module.triggerFreezeVault(vault);
+        module.triggerEmergencyPause(vault);
 
         // After cooldown elapses, guardian succeeds again
         vm.warp(1_000_000 + 1 hours + 1);
         vm.prank(guardian);
         module.triggerEmergencyPause(vault);
+    }
+
+    function test_SweepCooldownEnforcedForGuardian() public {
+        vm.warp(2_000_000);
+        vm.prank(owner);
+        module.setActionCooldown(30 minutes);
+
+        vm.prank(guardian);
+        module.sweepNativeToSafeTreasury(1 ether);
+
+        vm.prank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(GuardianXSafeModule.CooldownActive.selector, 2_000_000 + 30 minutes));
+        module.sweepNativeToSafeTreasury(1 ether);
+
+        vm.prank(owner);
+        module.sweepNativeToSafeTreasury(1 ether);
+    }
+
+    function test_VerifiedFreezeVaultSelector() public view {
+        assertEq(module.SELECTOR_PAUSE(), bytes4(0x8456cb59));
+        assertEq(module.SELECTOR_FREEZE_VAULT(), bytes4(0xe9aa774f));
     }
 
     function test_SweepStandardAndNonBoolERC20() public {
