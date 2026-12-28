@@ -1,6 +1,6 @@
 <div align="center">
 
-# GuardianX `v2.2`
+# GuardianX `v2.3`
 
 ### **Fullstack Web3 Circuit Breaker, Proof-of-Exploit (PoE) Fork Simulator & AI Agent Runtime Firewall**
 
@@ -84,6 +84,17 @@ npm run dev
 npm start
 ```
 
+### Docker Self-Hosted Deployment
+
+```bash
+docker compose up --build -d
+# Serves fullstack app + persistent /data volume on http://localhost:3001
+```
+
+### Vercel Deployment
+
+[`vercel.json`](./vercel.json) configures SPA fallback rewrites for `/analyze`, `/monitors`, and `/result?id=...` while keeping `/api/*` routed to serverless functions.
+
 ### Verification Suite
 
 ```bash
@@ -110,7 +121,10 @@ All routes are served identically by [`server/index.ts`](./server/index.ts) (sup
 | `GET` | `/api/policies` | List saved reusable AI Agent Firewall policies. |
 | `POST` | `/api/policies` | Save `{ name, maxSlippageBps, maxSingleTransferWei, maxDailySpendWei, allowedContracts, blockedSelectors, requireNaturalLanguageIntent }` *(API key protected when set)*. |
 | `DELETE` | `/api/policies/:id` | Remove a saved policy *(API key protected when set)*. |
-| `GET` | `/api/stats` | Aggregate metrics: total scans, Tier-1/2/3 breakdown, critical rate %, active monitors, and chain counts. |
+| `GET` | `/api/stats` | Aggregate metrics: total scans, Tier-1/2/3 breakdown, critical rate %, active monitors, alerts count, and chain counts. |
+| `GET` | `/api/alerts` | List persisted Tier-2/3 alert records (supports `?limit=`, `?severity=`, `?chain=`). |
+| `DELETE` | `/api/alerts` | Clear alert history *(API key protected when set)*. |
+| `GET` | `/api/events` | Real-time Server-Sent Events (`text/event-stream`) feed broadcasting scan, monitor, policy, and alert events live. |
 
 ---
 
@@ -190,6 +204,11 @@ Copy [`.env.example`](./.env.example) to `.env` for local or server deployments:
 | `API_RATE_LIMIT` | `100` | Max requests per IP per 15-minute window (bounded store). |
 | `ETH_RPC_URL` / `*_RPC_URL` | *(unset)* | Enables live `debug_traceCall` (`prestateTracer`) for Ethereum, Arbitrum, Base, Optimism, Avalanche, or Polygon. |
 | `ETH_FALLBACK_RPC_URLS` | *(unset)* | Comma-separated failover RPC endpoints for `ResilientRpcManager`. |
+| `GUARDIANX_WATCHER_ENABLED` | auto *(on when `ETH_RPC_URL` is set)* | Enables/disables the background block watcher in `server/watcher.ts`. |
+| `GUARDIANX_WATCHER_INTERVAL_MS` | `12000` | Polling interval in ms for the background monitor watcher. |
+| `DISCORD_WEBHOOK_URL` / `SLACK_WEBHOOK_URL` | *(unset)* | Optional alert webhooks dispatched on Tier-2/3 detections. |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | *(unset)* | Optional Telegram alert bot integration. |
+| `PAGERDUTY_ROUTING_KEY` | *(unset)* | Optional PagerDuty v2 Events API routing key. |
 | `VITE_API_URL` | *(blank — uses `/api`)* | Optional remote API base URL for static frontend hosting. |
 
 ---

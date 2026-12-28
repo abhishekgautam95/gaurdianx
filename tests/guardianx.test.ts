@@ -544,7 +544,7 @@ describe('9. Serverless API Handlers (api/health & api/analyze)', () => {
 
     healthHandler({ method: 'GET', headers: { origin: 'http://localhost:5173' } }, mockRes);
     assert.equal(statusCode, 200);
-    assert.equal(body.version, '2.2.0');
+    assert.equal(body.version, '2.3.0');
     assert.equal(headers['X-Content-Type-Options'], 'nosniff');
     assert.equal(headers['Access-Control-Allow-Origin'], 'http://localhost:5173');
 

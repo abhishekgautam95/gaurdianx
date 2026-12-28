@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Shield,
@@ -12,7 +13,7 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import { REPLAY_BENCHMARKS } from '../core/mockAttackEngine';
 import { TransactionAnalyzer } from '../core/transactionAnalyzer';
-import { postAnalyze } from '../utils/api';
+import { fetchStats, postAnalyze, type StatsDTO } from '../utils/api';
 import { saveReportToHistory } from '../utils/history';
 import type { ReplayScenarioId } from '../types/index';
 
@@ -20,6 +21,21 @@ const sharedAnalyzer = new TransactionAnalyzer();
 
 const Home = () => {
   const navigate = useNavigate();
+  const [liveStats, setLiveStats] = useState<StatsDTO | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchStats()
+      .then((s) => {
+        if (active) setLiveStats(s);
+      })
+      .catch(() => {
+        // Backend offline in static demo mode
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const pillars = [
     {
@@ -132,6 +148,37 @@ const Home = () => {
                 Replay Euler $197M Exploit
               </button>
             </motion.div>
+
+            {liveStats && (
+              <motion.div
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.3 }}
+                className="mt-10 flex justify-center"
+              >
+                <Link
+                  to="/monitors"
+                  className="gx-card-sub inline-flex flex-wrap items-center justify-center gap-x-6 gap-y-2 px-5 py-2.5 text-xs font-mono hover:border-sky-500/40 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    API LIVE
+                  </span>
+                  <span className="text-slate-300 tabular-nums">
+                    Scans <strong className="text-white">{liveStats.totalScans}</strong>
+                  </span>
+                  <span className="text-slate-300 tabular-nums">
+                    Tier-3 <strong className="text-rose-400">{liveStats.tierCounts.tier3}</strong>
+                  </span>
+                  <span className="text-slate-300 tabular-nums">
+                    Monitors <strong className="text-emerald-400">{liveStats.activeMonitors}</strong>
+                  </span>
+                  <span className="text-slate-300 tabular-nums">
+                    Alerts <strong className="text-amber-300">{liveStats.alertsCount}</strong>
+                  </span>
+                </Link>
+              </motion.div>
+            )}
           </div>
         </div>
       </section>

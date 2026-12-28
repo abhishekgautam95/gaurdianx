@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Navbar from './components/Navbar';
+import AlertToast from './components/AlertToast';
 import Home from './pages/Home';
 import Analyze from './pages/Analyze';
 import Monitors from './pages/Monitors';
@@ -28,6 +29,7 @@ function App() {
           <Route path="/result" element={<Result />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <AlertToast />
       </div>
     </Router>
   );

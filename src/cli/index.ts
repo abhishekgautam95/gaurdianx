@@ -6,7 +6,7 @@ import { ResilientRpcManager } from '../providers/resilientRpcManager.ts';
 import type { ReplayScenarioId, SupportedChain } from '../types/index.ts';
 
 function printUsage(): void {
-  console.log(`GuardianX v2.2 CLI
+  console.log(`GuardianX v2.3 CLI
 
 Usage:
   guardianx init                     Print starter guardianx.config.ts template

@@ -220,6 +220,47 @@ contract GuardianXSafeModuleTest is Test {
         assertEq(module.SELECTOR_FREEZE_VAULT(), bytes4(0xe9aa774f));
     }
 
+    function testFuzz_ArbitraryDisallowedSelectorReverts(bytes4 selector) public {
+        vm.assume(selector != module.SELECTOR_PAUSE() && selector != module.SELECTOR_FREEZE_VAULT());
+        vm.prank(guardian);
+        vm.expectRevert(GuardianXSafeModule.InvalidSelector.selector);
+        module.triggerSelector(vault, selector);
+    }
+
+    function testFuzz_SweepNativeWithinBalanceSucceeds(uint96 amount) public {
+        vm.assume(amount > 0 && amount <= 10 ether);
+        vm.prank(guardian);
+        module.sweepNativeToSafeTreasury(amount);
+        assertEq(avatar.lastTo(), treasury);
+        assertEq(avatar.lastValue(), amount);
+    }
+
+    function testFuzz_SweepNativeAboveBalanceReverts(uint256 amount) public {
+        vm.assume(amount > 10 ether);
+        vm.prank(guardian);
+        vm.expectRevert(
+            abi.encodeWithSelector(GuardianXSafeModule.InsufficientBalance.selector, 10 ether, amount)
+        );
+        module.sweepNativeToSafeTreasury(amount);
+    }
+
+    function testFuzz_PerSelectorCooldownEnforced(uint32 warpDelta) public {
+        vm.assume(warpDelta < 1 hours);
+        vm.warp(1_000_000);
+        vm.prank(owner);
+        module.setActionCooldown(1 hours);
+
+        vm.prank(guardian);
+        module.triggerEmergencyPause(vault);
+
+        vm.warp(1_000_000 + warpDelta);
+        vm.prank(guardian);
+        vm.expectRevert(
+            abi.encodeWithSelector(GuardianXSafeModule.CooldownActive.selector, 1_000_000 + 1 hours)
+        );
+        module.triggerEmergencyPause(vault);
+    }
+
     function test_SweepStandardAndNonBoolERC20() public {
         vm.prank(guardian);
         vm.expectRevert(GuardianXSafeModule.ZeroBalance.selector);

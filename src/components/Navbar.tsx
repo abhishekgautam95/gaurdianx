@@ -32,7 +32,7 @@ const Navbar = () => {
               </span>
               <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                v2.2
+                v2.3
               </span>
             </Link>
           </div>

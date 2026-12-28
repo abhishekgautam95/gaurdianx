@@ -34,7 +34,7 @@ export default function handler(req: ApiRequestLike, res: ApiResponseLike) {
   return res.status(200).json({
     status: 'OK',
     service: 'GuardianX Fullstack Security Engine',
-    version: '2.2.0',
+    version: '2.3.0',
     mode: liveRpcChains.length > 0 ? 'live-rpc-enabled' : 'deterministic-poe-demo',
     authRequired: Boolean(process.env.GUARDIANX_API_KEY?.trim()),
     liveRpcChains,
