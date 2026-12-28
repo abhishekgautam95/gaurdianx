@@ -1,0 +1,57 @@
+name: GuardianX CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Strict TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Core & API test suite
+        run: npm test
+
+      - name: Production build (UI + SDK)
+        run: npm run build
+
+      - name: CLI simulation smoke check
+        run: npm run guardianx -- simulate --scenario euler-2023
+
+  foundry:
+    name: Solidity Contract Tests (Foundry)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+
+      - name: Install forge-std if missing
+        run: |
+          if [ ! -d lib/forge-std ]; then
+            forge install foundry-rs/forge-std --no-git
+          fi
+
+      - name: Run GuardianXSafeModule tests
+        run: forge test -vvv

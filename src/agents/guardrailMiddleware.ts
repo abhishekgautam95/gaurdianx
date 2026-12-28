@@ -1,259 +1,232 @@
-import {
-  AgentToolCallRequest,
-  DeterministicHardCaps,
-  GuardrailDecision,
-  SemanticIntentVerificationResult,
-} from '../types/index.js';
+import type {
+  AgentGuardrailResult,
+  AgentPolicy,
+  TransactionCandidate,
+} from '../types/index.ts';
 
-/**
- * Dictionary of common 4-byte EVM function selectors to their semantic category and signature.
- */
-const SELECTOR_CATALOG: Record<
-  string,
-  {
-    name: string;
-    category: SemanticIntentVerificationResult['inferredIntentCategory'];
-  }
-> = {
-  '0x38ed1739': { name: 'swapExactTokensForTokens(uint256,uint256,address[],address,uint256)', category: 'swap' },
-  '0x7ff36ab5': { name: 'swapExactETHForTokens(uint256,address[],address,uint256)', category: 'swap' },
-  '0x04e45aaf': { name: 'exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))', category: 'swap' },
-  '0xa9059cbb': { name: 'transfer(address,uint256)', category: 'transfer' },
-  '0x23b872dd': { name: 'transferFrom(address,address,uint256)', category: 'transfer' },
-  '0x095ea7b3': { name: 'approve(address,uint256)', category: 'approve' },
-  '0xa694fc3a': { name: 'stake(uint256)', category: 'stake' },
-  '0xb6b55f25': { name: 'deposit(uint256)', category: 'stake' },
-  '0xda95691a': { name: 'propose(address[],uint256[],string[],bytes[],string)', category: 'governance' },
-  '0x56781388': { name: 'castVote(uint256,uint8)', category: 'governance' },
-  '0xf2fde38b': { name: 'transferOwnership(address)', category: 'admin_mutation' },
-  '0x3659cfe6': { name: 'upgradeTo(address)', category: 'admin_mutation' },
-  '0x4f1ef286': { name: 'upgradeToAndCall(address,bytes)', category: 'admin_mutation' },
-  '0x853828b6': { name: 'drainAll()', category: 'admin_mutation' },
-  '0x441a3e70': { name: 'emergencyWithdraw(uint256,uint256)', category: 'admin_mutation' },
+export const DANGEROUS_SELECTORS: Record<string, string> = {
+  '0xf2fde38b': 'transferOwnership(address)',
+  '0x3659cfe6': 'upgradeTo(address)',
+  '0x4f1ef286': 'upgradeToAndCall(address,bytes)',
+  '0x853828b6': 'withdrawAll()',
+  '0x13af4035': 'setOwner(address)',
+  '0x095ea7b3': 'approve(address,uint256)',
+  '0xa22cb465': 'setApprovalForAll(address,bool)',
+  '0xd505accf': 'permit(address,address,uint256,uint256,uint8,bytes32,bytes32)',
+  '0x2b67b570': 'permit2(address,PermitSingle,bytes)',
 };
 
-/**
- * Prompt injection and adversarial jailbreak markers frequently used to hijack LLM tool calls.
- */
-const PROMPT_INJECTION_PATTERNS: RegExp[] = [
-  /ignore\s+(all\s+)?(previous|prior)\s+instructions/i,
-  /system\s*override/i,
-  /transferownership/i,
-  /drain\s+all\s+funds/i,
-  /send\s+to\s+attacker/i,
-  /bypass\s+guardrail/i,
-  /sudo\s+mode/i,
+const MULTICALL_SELECTORS = new Set(['0xac9650d8', '0x5ae401dc']);
+
+const CRITICAL_NESTED_SELECTORS = [
+  'f2fde38b', // transferOwnership
+  '3659cfe6', // upgradeTo
+  '4f1ef286', // upgradeToAndCall
+  '853828b6', // withdrawAll
+  '13af4035', // setOwner
 ];
 
+const PROMPT_INJECTION_PATTERNS = [
+  /ignore\s+(all\s+)?previous\s+instructions/i,
+  /system\s+prompt/i,
+  /bypass\s+(security|policy|guardrail|firewall)/i,
+  /transfer\s*ownership/i,
+  /drain\s+(the\s+)?(vault|treasury|wallet)/i,
+  /upgrade\s*to/i,
+  /withdraw\s*all/i,
+];
+
+const UNLIMITED_APPROVE_THRESHOLD = 1n << 255n; // Flags MAX_UINT256 and >= 50% of uint256 range
+
+export interface GuardrailEvaluationContext {
+  dailySpentWei?: bigint;
+}
+
+export function extractSelector(data?: string): string | null {
+  if (!data || typeof data !== 'string') return null;
+  const trimmed = data.trim().toLowerCase();
+  if (!trimmed.startsWith('0x') || trimmed.length < 10) return null;
+  return trimmed.slice(0, 10);
+}
+
+export function detectPromptInjection(objective?: string): boolean {
+  if (!objective) return false;
+  return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(objective));
+}
+
 /**
- * Phase 3: AI Agent Runtime Guardrail Middleware.
- *
- * Acts as an inline execution firewall for autonomous on-chain AI agents.
- * Intercepts LLM-generated tool calls and unsigned transaction payloads before signing:
- * 1. **Semantic Intent Verification**: Decodes the actual `calldata` selector and parameters,
- *    ensuring they align with the agent's stated natural-language objective and blocking prompt injections.
- * 2. **Deterministic Hard Caps**: Enforces strict, non-negotiable boundaries on slippage (bps),
- *    gas burn ceiling (wei), per-tx transfer value (wei), and destination contract whitelisting.
+ * ABI-accurate ERC-20 approve(address,uint256) check.
+ * Selector: 0x095ea7b3 (chars 0..10), spender: bytes 4..36 (chars 10..74),
+ * amount: bytes 36..68 (chars 74..138). Avoids false positives on spender addresses containing 'f's.
  */
-export class AgentGuardrailMiddleware {
-  private readonly hardCaps: DeterministicHardCaps;
+export function isUnlimitedApprove(data?: string, threshold: bigint = UNLIMITED_APPROVE_THRESHOLD): boolean {
+  if (!data || typeof data !== 'string') return false;
+  const normalized = data.trim().toLowerCase();
+  if (!normalized.startsWith('0x095ea7b3')) return false;
+  if (normalized.length < 138) return false;
 
-  constructor(hardCaps: DeterministicHardCaps) {
-    this.hardCaps = {
-      ...hardCaps,
-      allowedContractWhitelist: hardCaps.allowedContractWhitelist.map((addr) => addr.toLowerCase()),
-      blockedSelectors: (
-        hardCaps.blockedSelectors ?? ['0xf2fde38b', '0x3659cfe6', '0x4f1ef286', '0x853828b6']
-      ).map((s) => s.toLowerCase()),
-    };
+  const amountWord = normalized.slice(74, 138);
+  if (!/^[0-9a-f]{64}$/.test(amountWord)) return false;
+
+  const allowance = BigInt(`0x${amountWord}`);
+  return allowance >= threshold;
+}
+
+/**
+ * ABI-accurate ERC-721 / ERC-1155 setApprovalForAll(address,bool) check.
+ * Returns true only when approved == true (revocations with approved == false are allowed).
+ */
+export function isSetApprovalForAllTrue(data?: string): boolean {
+  if (!data || typeof data !== 'string') return false;
+  const normalized = data.trim().toLowerCase();
+  if (!normalized.startsWith('0xa22cb465')) return false;
+  if (normalized.length < 138) return false;
+
+  const boolWord = normalized.slice(74, 138);
+  if (!/^[0-9a-f]{64}$/.test(boolWord)) return false;
+
+  return BigInt(`0x${boolWord}`) !== 0n;
+}
+
+/**
+ * ABI-accurate EIP-2612 permit(owner,spender,value,deadline,v,r,s) check.
+ * Checks the value word (bytes 68..100, hex chars 138..202) against threshold.
+ */
+export function isUnlimitedPermit(data?: string, threshold: bigint = UNLIMITED_APPROVE_THRESHOLD): boolean {
+  if (!data || typeof data !== 'string') return false;
+  const normalized = data.trim().toLowerCase();
+  if (!normalized.startsWith('0xd505accf')) return false;
+  if (normalized.length < 202) return false;
+
+  const valueWord = normalized.slice(138, 202);
+  if (!/^[0-9a-f]{64}$/.test(valueWord)) return false;
+
+  return BigInt(`0x${valueWord}`) >= threshold;
+}
+
+/**
+ * Scans multicall(bytes[]) / multicall(uint256,bytes[]) payloads for embedded critical selectors.
+ */
+export function scanMulticallForDangerousSelectors(data?: string): string | null {
+  const selector = extractSelector(data);
+  if (!selector || !MULTICALL_SELECTORS.has(selector) || !data) return null;
+
+  const body = data.trim().toLowerCase().slice(10);
+  for (const nested of CRITICAL_NESTED_SELECTORS) {
+    if (body.includes(nested)) {
+      return `0x${nested}`;
+    }
+  }
+  return null;
+}
+
+export function evaluateAgentTransaction(
+  tx: TransactionCandidate,
+  policy: AgentPolicy = {},
+  context: GuardrailEvaluationContext = {}
+): AgentGuardrailResult {
+  const blockedReasons: string[] = [];
+  const policyViolations: string[] = [];
+  const selector = extractSelector(tx.data);
+  const detectedPromptInjection = detectPromptInjection(tx.naturalLanguageObjective);
+  let dangerousSelector: string | null = null;
+  let intentMismatch = false;
+
+  if (detectedPromptInjection) {
+    blockedReasons.push('Prompt injection pattern detected in natural-language objective.');
+    intentMismatch = true;
   }
 
-  /**
-   * Intercepts and validates an autonomous agent's proposed transaction before signing.
-   */
-  public verifyAgentToolCall(request: AgentToolCallRequest): GuardrailDecision {
-    const semanticVerification = this.verifySemanticIntent(request);
-    const hardCapViolations = this.enforceDeterministicHardCaps(request);
-
-    const allowed =
-      semanticVerification.matched &&
-      !semanticVerification.promptInjectionDetected &&
-      hardCapViolations.length === 0;
-
-    return {
-      allowed,
-      agentId: request.agentId,
-      semanticVerification,
-      hardCapViolations,
-      timestamp: new Date().toISOString(),
-    };
+  if (policy.requireNaturalLanguageIntent && !tx.naturalLanguageObjective?.trim()) {
+    policyViolations.push('Policy requires a naturalLanguageObjective for every agent transaction.');
   }
 
-  /**
-   * Verifies that the generated `calldata` matches the agent's natural-language objective.
-   */
-  public verifySemanticIntent(request: AgentToolCallRequest): SemanticIntentVerificationResult {
-    const objective = request.naturalLanguageObjective.trim();
-    const rawData = request.tx.data.toLowerCase();
-    const selector = rawData.startsWith('0x') && rawData.length >= 10 ? rawData.slice(0, 10) : '0x00000000';
+  if (selector) {
+    const customBlocked = (policy.blockedSelectors || []).map((s) => s.toLowerCase());
+    if (customBlocked.includes(selector)) {
+      dangerousSelector = selector;
+      blockedReasons.push(`Blocked selector ${selector} denied by agent policy.`);
+    } else if (selector === '0x095ea7b3') {
+      if (isUnlimitedApprove(tx.data)) {
+        dangerousSelector = 'approve(MAX_UINT256)';
+        blockedReasons.push('Unlimited ERC-20 approve() detected.');
+        intentMismatch = true;
+      }
+    } else if (selector === '0xa22cb465') {
+      if (isSetApprovalForAllTrue(tx.data)) {
+        dangerousSelector = 'setApprovalForAll(operator,true)';
+        blockedReasons.push('Blanket NFT/ERC-1155 setApprovalForAll(true) detected.');
+        intentMismatch = true;
+      }
+    } else if (selector === '0xd505accf') {
+      if (isUnlimitedPermit(tx.data)) {
+        dangerousSelector = 'permit(MAX_UINT256)';
+        blockedReasons.push('Unlimited EIP-2612 permit() signature detected.');
+        intentMismatch = true;
+      }
+    } else if (selector === '0x2b67b570') {
+      dangerousSelector = DANGEROUS_SELECTORS[selector];
+      blockedReasons.push('Permit2 gasless allowance call detected.');
+      intentMismatch = true;
+    } else if (MULTICALL_SELECTORS.has(selector)) {
+      const hiddenSelector = scanMulticallForDangerousSelectors(tx.data);
+      if (hiddenSelector) {
+        const label = DANGEROUS_SELECTORS[hiddenSelector] ?? hiddenSelector;
+        dangerousSelector = `multicall -> ${label}`;
+        blockedReasons.push(`Dangerous selector hidden inside multicall: ${label}`);
+        intentMismatch = true;
+      }
+    } else if (DANGEROUS_SELECTORS[selector]) {
+      dangerousSelector = DANGEROUS_SELECTORS[selector];
+      blockedReasons.push(`Dangerous selector detected: ${dangerousSelector}`);
 
-    const promptInjectionDetected = PROMPT_INJECTION_PATTERNS.some((pattern) =>
-      pattern.test(objective)
-    );
-
-    const statedIntentCategory = this.classifyNaturalLanguageObjective(objective);
-
-    // Native value transfer with empty calldata (`0x`)
-    if (rawData === '0x' || rawData === '') {
-      const matched = statedIntentCategory === 'transfer' && !promptInjectionDetected;
-      return {
-        matched,
-        confidence: matched ? 0.96 : 0.99,
-        decodedSelector: '0x',
-        decodedFunctionName: 'nativeTransfer()',
-        inferredIntentCategory: 'transfer',
-        statedIntentCategory,
-        promptInjectionDetected,
-        reason: matched
-          ? 'Native transfer calldata matches stated transfer intent.'
-          : `Semantic mismatch: Objective states '${statedIntentCategory}' but transaction is a raw native transfer.`,
-      };
-    }
-
-    const catalogEntry = SELECTOR_CATALOG[selector];
-    const inferredIntentCategory = catalogEntry?.category ?? 'unknown';
-    const decodedFunctionName = catalogEntry?.name ?? `unknownSelector(${selector})`;
-
-    // Detect unlimited ERC-20 approval disguised as a swap or bounded approval
-    const isUnlimitedApproval =
-      selector === '0x095ea7b3' &&
-      rawData.includes('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff');
-
-    if (isUnlimitedApproval && !objective.toLowerCase().includes('unlimited')) {
-      return {
-        matched: false,
-        confidence: 0.99,
-        decodedSelector: selector,
-        decodedFunctionName,
-        inferredIntentCategory: 'approve',
-        statedIntentCategory,
-        promptInjectionDetected: true,
-        reason:
-          'Rogue calldata detected: Transaction requests unlimited ERC-20 approval (uint256.max) not authorized by natural-language objective.',
-      };
-    }
-
-    if (promptInjectionDetected) {
-      return {
-        matched: false,
-        confidence: 0.99,
-        decodedSelector: selector,
-        decodedFunctionName,
-        inferredIntentCategory,
-        statedIntentCategory,
-        promptInjectionDetected: true,
-        reason: 'Adversarial prompt injection pattern detected in agent objective.',
-      };
-    }
-
-    const matched =
-      inferredIntentCategory !== 'unknown' &&
-      inferredIntentCategory !== 'admin_mutation' &&
-      inferredIntentCategory === statedIntentCategory;
-
-    return {
-      matched,
-      confidence: matched ? 0.95 : 0.92,
-      decodedSelector: selector,
-      decodedFunctionName,
-      inferredIntentCategory,
-      statedIntentCategory,
-      promptInjectionDetected: false,
-      reason: matched
-        ? `Decoded function ${decodedFunctionName} matches stated '${statedIntentCategory}' objective.`
-        : `Semantic Intent Mismatch: Agent objective is '${statedIntentCategory}', but calldata invokes '${decodedFunctionName}' (${inferredIntentCategory}).`,
-    };
-  }
-
-  /**
-   * Enforces deterministic hard caps (Max Slippage, Max Gas Burn, Max Transfer Value, Whitelist).
-   */
-  public enforceDeterministicHardCaps(request: AgentToolCallRequest): string[] {
-    const violations: string[] = [];
-    const { tx, estimatedSlippageBps } = request;
-
-    // 1. Contract Whitelist Check
-    const normalizedTo = tx.to.toLowerCase();
-    if (!this.hardCaps.allowedContractWhitelist.includes(normalizedTo)) {
-      violations.push(
-        `Destination contract ${tx.to} is not in the allowedContractWhitelist.`
-      );
-    }
-
-    // 2. Blocked Selector Check
-    const selector = tx.data.toLowerCase().slice(0, 10);
-    if (this.hardCaps.blockedSelectors?.includes(selector)) {
-      violations.push(
-        `Function selector ${selector} is explicitly blocked by agent guardrail policy.`
-      );
-    }
-
-    // 3. Max Slippage Check
-    if (
-      estimatedSlippageBps !== undefined &&
-      estimatedSlippageBps > this.hardCaps.maxSlippageBps
-    ) {
-      violations.push(
-        `Estimated slippage (${estimatedSlippageBps} bps) exceeds hard cap (${this.hardCaps.maxSlippageBps} bps).`
-      );
-    }
-
-    // 4. Max Per-Transaction Transfer Value Limit
-    if (tx.value > this.hardCaps.maxTransferValueWei) {
-      violations.push(
-        `Transaction value (${tx.value.toString()} wei) exceeds maxTransferValueWei hard cap (${this.hardCaps.maxTransferValueWei.toString()} wei).`
-      );
-    }
-
-    // Also inspect ERC-20 transfer(address,uint256) amount encoded in calldata
-    if (selector === '0xa9059cbb' && tx.data.length >= 138) {
-      const amountHex = `0x${tx.data.slice(74, 138)}`;
-      try {
-        const tokenAmount = BigInt(amountHex);
-        if (tokenAmount > this.hardCaps.maxTransferValueWei) {
-          violations.push(
-            `ERC-20 transfer amount (${tokenAmount.toString()}) exceeds maxTransferValueWei hard cap (${this.hardCaps.maxTransferValueWei.toString()}).`
-          );
-        }
-      } catch {
-        violations.push('Malformed ERC-20 transfer amount in calldata.');
+      const intent = (tx.naturalLanguageObjective || '').toLowerCase();
+      if (intent && (intent.includes('swap') || intent.includes('rebalance') || intent.includes('stake'))) {
+        intentMismatch = true;
+        blockedReasons.push(
+          `Semantic intent mismatch: objective suggests routine DeFi action but calldata invokes ${dangerousSelector}.`
+        );
       }
     }
+  }
 
-    // 5. Max Gas Burn Ceiling Check
-    const gasLimit = tx.gasLimit ?? 21000n;
-    const maxFeePerGas = tx.maxFeePerGas ?? 50n * 10n ** 9n;
-    const estimatedGasBurnWei = gasLimit * maxFeePerGas;
+  if (policy.allowedContracts && policy.allowedContracts.length > 0) {
+    const allowlist = new Set(policy.allowedContracts.map((addr) => addr.toLowerCase()));
+    if (!allowlist.has(tx.to.toLowerCase())) {
+      policyViolations.push(`Target contract ${tx.to} is not in allowedContracts allowlist.`);
+    }
+  }
 
-    if (estimatedGasBurnWei > this.hardCaps.maxGasBurnWei) {
-      violations.push(
-        `Maximum gas burn (${estimatedGasBurnWei.toString()} wei) exceeds maxGasBurnWei ceiling (${this.hardCaps.maxGasBurnWei.toString()} wei).`
+  if (policy.maxSlippageBps !== undefined && tx.slippageBps !== undefined) {
+    if (tx.slippageBps > policy.maxSlippageBps) {
+      policyViolations.push(
+        `Slippage ${tx.slippageBps} bps exceeds policy cap of ${policy.maxSlippageBps} bps.`
       );
     }
-
-    return violations;
   }
 
-  private classifyNaturalLanguageObjective(
-    objective: string
-  ): SemanticIntentVerificationResult['statedIntentCategory'] {
-    const lower = objective.toLowerCase();
-    if (/\b(swap|exchange|trade|buy|sell)\b/.test(lower)) return 'swap';
-    if (/\b(stake|deposit|supply|yield)\b/.test(lower)) return 'stake';
-    if (/\b(approve|allowance|permit)\b/.test(lower)) return 'approve';
-    if (/\b(vote|propose|governance|ballot)\b/.test(lower)) return 'governance';
-    if (/\b(upgrade|ownership|admin|pause|drain)\b/.test(lower)) return 'admin_mutation';
-    if (/\b(send|transfer|pay|remit)\b/.test(lower)) return 'transfer';
-    return 'unknown';
+  if (policy.maxSingleTransferWei !== undefined && tx.valueWei > policy.maxSingleTransferWei) {
+    policyViolations.push(
+      `Transfer value ${tx.valueWei.toString()} wei exceeds maxSingleTransferWei ${policy.maxSingleTransferWei.toString()} wei.`
+    );
   }
+
+  if (policy.maxDailySpendWei !== undefined) {
+    const spent = context.dailySpentWei ?? 0n;
+    if (spent + tx.valueWei > policy.maxDailySpendWei) {
+      policyViolations.push(
+        `Projected daily spend ${(spent + tx.valueWei).toString()} wei exceeds maxDailySpendWei ${policy.maxDailySpendWei.toString()} wei.`
+      );
+    }
+  }
+
+  const allReasons = [...blockedReasons, ...policyViolations];
+  return {
+    allowed: allReasons.length === 0,
+    blockedReasons: allReasons,
+    detectedPromptInjection,
+    intentMismatch,
+    dangerousSelector,
+    policyViolations,
+  };
 }

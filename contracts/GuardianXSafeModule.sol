@@ -1,346 +1,229 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-/**
- * @title ISafeAvatar
- * @notice Minimal Safe{Wallet} / Zodiac Avatar interface for executing module transactions.
- */
 interface ISafeAvatar {
     enum Operation {
         Call,
         DelegateCall
     }
 
-    /**
-     * @notice Executes a transaction from the Safe / Avatar via an enabled module.
-     * @param to Destination contract address.
-     * @param value Native token value in wei.
-     * @param data Calldata payload.
-     * @param operation Must be 0 (Operation.Call); DelegateCall is strictly forbidden by GuardianX.
-     * @return success True if the underlying call succeeded.
-     */
     function execTransactionFromModule(
         address to,
         uint256 value,
-        bytes memory data,
+        bytes calldata data,
         Operation operation
     ) external returns (bool success);
 }
 
-/**
- * @title IERC20Minimal
- * @notice Minimal ERC-20 interface for emergency token balance sweeping.
- */
 interface IERC20Minimal {
     function balanceOf(address account) external view returns (uint256);
-    function transfer(address to, uint256 amount) external returns (bool);
+    function transfer(address to, uint256 value) external returns (bool);
 }
 
 /**
  * @title GuardianXSafeModule
- * @author GuardianX Security Engineering
- * @notice Non-custodial, Zodiac-compatible emergency circuit-breaker module for Safe{Wallet} and DeFi vaults.
- * @dev Enforces strict, mathematically bounded capabilities for the GuardianX operator:
- *      1. The operator can NEVER execute arbitrary calldata or `DelegateCall`.
- *      2. The operator can ONLY invoke `pause()` (0x8456cb59) or `freezeVault()` (0x62a5af3b) on registered protocol contracts.
- *      3. The operator can ONLY sweep native ETH or ERC-20 tokens strictly to the ` immutable SAFE_TREASURY` address
- *         fixed at contract deployment—making it impossible for a compromised GuardianX key to steal funds.
+ * @notice Non-custodial Safe{Wallet} module restricting emergency operators to:
+ *         1. Calling pause() (0x8456cb59) or freezeVault() (0x62a5af3b) on registered contracts.
+ *         2. Sweeping native ETH or ERC-20 tokens strictly to the immutable SAFE_TREASURY.
+ *         3. Optional guardian cooldown, atomic pause-and-sweep, and 2-step ownership transfer.
+ *         Zero arbitrary calldata or DelegateCall operations are permitted.
  */
 contract GuardianXSafeModule {
-    /*//////////////////////////////////////////////////////////////
-                                 ERRORS
-    //////////////////////////////////////////////////////////////*/
+    bytes4 public constant SELECTOR_PAUSE = 0x8456cb59;
+    bytes4 public constant SELECTOR_FREEZE_VAULT = 0x62a5af3b;
+    uint256 public constant MAX_COOLDOWN_SECONDS = 7 days;
 
-    error ZeroAddressNotAllowed();
-    error UnauthorizedOperator(address caller);
-    error UnauthorizedGovernance(address caller);
-    error TargetNotProtected(address target);
-    error ModuleExecutionFailed(address target, bytes4 selector);
-    error CooldownActive(uint256 availableAt);
-    error NothingToSweep();
-
-    /*//////////////////////////////////////////////////////////////
-                                 EVENTS
-    //////////////////////////////////////////////////////////////*/
-
-    event EmergencyPauseTriggered(
-        address indexed operator,
-        address indexed targetContract,
-        bytes4 indexed selector,
-        uint256 timestamp
-    );
-
-    event EmergencySweepExecuted(
-        address indexed operator,
-        address indexed token,
-        address indexed safeTreasury,
-        uint256 amount,
-        uint256 timestamp
-    );
-
-    event ProtectedTargetUpdated(address indexed target, bool isProtected);
-    event GuardianOperatorRotated(address indexed previousOperator, address indexed newOperator);
-
-    /*//////////////////////////////////////////////////////////////
-                           CONSTANTS & IMMUTABLES
-    //////////////////////////////////////////////////////////////*/
-
-    /// @notice Standard OpenZeppelin Pausable `pause()` selector (0x8456cb59).
-    bytes4 public constant PAUSE_SELECTOR = 0x8456cb59;
-
-    /// @notice GuardianX Vault `freezeVault()` selector (0x62a5af3b).
-    bytes4 public constant FREEZE_VAULT_SELECTOR = 0x62a5af3b;
-
-    /// @notice ERC-20 `transfer(address,uint256)` selector (0xa9059cbb).
-    bytes4 public constant ERC20_TRANSFER_SELECTOR = 0xa9059cbb;
-
-    /// @notice The Safe{Wallet} / Avatar that holds protocol authority and assets.
-    ISafeAvatar public immutable AVATAR;
-
-    /// @notice Hardcoded, immutable cold recovery treasury where swept assets MUST go.
+    address public immutable AVATAR;
     address public immutable SAFE_TREASURY;
+    address public owner;
+    address public pendingOwner;
+    uint256 public actionCooldownSeconds;
 
-    /// @notice Minimum cooldown between emergency actions to prevent griefing (default: 60 seconds).
-    uint256 public immutable MIN_COOLDOWN_SECONDS;
-
-    /*//////////////////////////////////////////////////////////////
-                                 STORAGE
-    //////////////////////////////////////////////////////////////*/
-
-    /// @notice Address of the authorized GuardianX KMS / Circuit-Breaker relayer.
-    address public guardianOperator;
-
-    /// @notice Timestamp of the last emergency action executed by the module.
-    uint256 public lastEmergencyTimestamp;
-
-    /// @notice Whitelist of protocol contracts that the operator is permitted to pause/freeze.
+    mapping(address => bool) public isGuardian;
     mapping(address => bool) public isProtectedTarget;
+    mapping(address => uint256) public lastActionAt;
 
-    /*//////////////////////////////////////////////////////////////
-                               MODIFIERS
-    //////////////////////////////////////////////////////////////*/
+    event GuardianUpdated(address indexed guardian, bool enabled);
+    event TargetUpdated(address indexed target, bool enabled);
+    event ActionCooldownUpdated(uint256 previousCooldown, uint256 newCooldown);
+    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event EmergencyActionExecuted(address indexed target, bytes4 indexed selector, address indexed caller);
+    event NativeSweptToTreasury(uint256 amount, address indexed caller);
+    event ERC20SweptToTreasury(address indexed token, uint256 amount, address indexed caller);
 
-    modifier onlyGuardianOperator() {
-        if (msg.sender != guardianOperator) {
-            revert UnauthorizedOperator(msg.sender);
-        }
+    error Unauthorized();
+    error ZeroAddress();
+    error ZeroAmount();
+    error ZeroBalance();
+    error InsufficientBalance(uint256 available, uint256 requested);
+    error TargetNotProtected();
+    error InvalidSelector();
+    error InvalidCooldown(uint256 provided, uint256 maxAllowed);
+    error CooldownActive(uint256 availableAt);
+    error TokenBalanceReadFailed();
+    error ExecutionFailed();
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized();
         _;
     }
 
-    modifier onlyAvatarGovernance() {
-        if (msg.sender != address(AVATAR)) {
-            revert UnauthorizedGovernance(msg.sender);
-        }
+    modifier onlyGuardianOrOwner() {
+        if (!isGuardian[msg.sender] && msg.sender != owner) revert Unauthorized();
         _;
     }
 
-    modifier checkAndUpdateCooldown() {
-        uint256 nextAllowed = lastEmergencyTimestamp + MIN_COOLDOWN_SECONDS;
-        if (lastEmergencyTimestamp != 0 && block.timestamp < nextAllowed) {
-            revert CooldownActive(nextAllowed);
+    constructor(address _avatar, address _safeTreasury, address _owner, address _initialGuardian) {
+        if (_avatar == address(0) || _safeTreasury == address(0) || _owner == address(0)) {
+            revert ZeroAddress();
         }
-        lastEmergencyTimestamp = block.timestamp;
-        _;
-    }
-
-    /*//////////////////////////////////////////////////////////////
-                              CONSTRUCTOR
-    //////////////////////////////////////////////////////////////*/
-
-    /**
-     * @param _avatar Address of the Safe{Wallet} or protocol Avatar contract.
-     * @param _safeTreasury Immutable cold multisig address where swept assets are sent.
-     * @param _guardianOperator Initial GuardianX KMS / Relayer operator address.
-     * @param _initialTargets Initial list of protocol contracts eligible for emergency `pause()`.
-     * @param _minCooldownSeconds Minimum delay between consecutive emergency actions.
-     */
-    constructor(
-        address _avatar,
-        address _safeTreasury,
-        address _guardianOperator,
-        address[] memory _initialTargets,
-        uint256 _minCooldownSeconds
-    ) {
-        if (_avatar == address(0) || _safeTreasury == address(0) || _guardianOperator == address(0)) {
-            revert ZeroAddressNotAllowed();
-        }
-
-        AVATAR = ISafeAvatar(_avatar);
+        AVATAR = _avatar;
         SAFE_TREASURY = _safeTreasury;
-        guardianOperator = _guardianOperator;
-        MIN_COOLDOWN_SECONDS = _minCooldownSeconds;
+        owner = _owner;
 
-        uint256 len = _initialTargets.length;
-        for (uint256 i = 0; i < len; ) {
-            address target = _initialTargets[i];
-            if (target == address(0)) revert ZeroAddressNotAllowed();
-            isProtectedTarget[target] = true;
-            emit ProtectedTargetUpdated(target, true);
-            unchecked {
-                ++i;
+        if (_initialGuardian != address(0)) {
+            isGuardian[_initialGuardian] = true;
+            emit GuardianUpdated(_initialGuardian, true);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Governance (Owner)
+    // -------------------------------------------------------------------------
+
+    function setGuardian(address guardian, bool enabled) external onlyOwner {
+        if (guardian == address(0)) revert ZeroAddress();
+        isGuardian[guardian] = enabled;
+        emit GuardianUpdated(guardian, enabled);
+    }
+
+    function setProtectedTarget(address target, bool enabled) external onlyOwner {
+        if (target == address(0)) revert ZeroAddress();
+        isProtectedTarget[target] = enabled;
+        emit TargetUpdated(target, enabled);
+    }
+
+    function setActionCooldown(uint256 newCooldownSeconds) external onlyOwner {
+        if (newCooldownSeconds > MAX_COOLDOWN_SECONDS) {
+            revert InvalidCooldown(newCooldownSeconds, MAX_COOLDOWN_SECONDS);
+        }
+        emit ActionCooldownUpdated(actionCooldownSeconds, newCooldownSeconds);
+        actionCooldownSeconds = newCooldownSeconds;
+    }
+
+    /// @notice Step 1 of 2-step ownership transfer.
+    function transferOwnership(address newOwner) external onlyOwner {
+        if (newOwner == address(0)) revert ZeroAddress();
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
+    }
+
+    /// @notice Step 2 of 2-step ownership transfer.
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert Unauthorized();
+        address previousOwner = owner;
+        owner = pendingOwner;
+        pendingOwner = address(0);
+        emit OwnershipTransferred(previousOwner, owner);
+    }
+
+    // -------------------------------------------------------------------------
+    // Emergency Circuit Breaker Actions (Guardian or Owner)
+    // -------------------------------------------------------------------------
+
+    function triggerEmergencyPause(address target) external onlyGuardianOrOwner {
+        _executeAllowlisted(target, SELECTOR_PAUSE);
+    }
+
+    function triggerFreezeVault(address target) external onlyGuardianOrOwner {
+        _executeAllowlisted(target, SELECTOR_FREEZE_VAULT);
+    }
+
+    function triggerSelector(address target, bytes4 selector) external onlyGuardianOrOwner {
+        if (selector != SELECTOR_PAUSE && selector != SELECTOR_FREEZE_VAULT) {
+            revert InvalidSelector();
+        }
+        _executeAllowlisted(target, selector);
+    }
+
+    /// @notice Atomically pauses a protected target and sweeps native ETH to SAFE_TREASURY.
+    function pauseAndSweepNative(address target, uint256 amount) external onlyGuardianOrOwner {
+        _executeAllowlisted(target, SELECTOR_PAUSE);
+        _sweepNative(amount);
+    }
+
+    function sweepNativeToSafeTreasury(uint256 amount) external onlyGuardianOrOwner {
+        _sweepNative(amount);
+    }
+
+    /// @notice Sweeps full ERC-20 balance held by AVATAR to immutable SAFE_TREASURY.
+    ///         Uses staticcall for balanceOf validation and raw transfer calldata so
+    ///         non-standard tokens (e.g. USDT not returning bool) work safely via Safe.
+    function sweepERC20ToSafeTreasury(address token) external onlyGuardianOrOwner {
+        if (token == address(0)) revert ZeroAddress();
+
+        (bool okRead, bytes memory ret) = token.staticcall(
+            abi.encodeWithSelector(IERC20Minimal.balanceOf.selector, AVATAR)
+        );
+        if (!okRead || ret.length < 32) revert TokenBalanceReadFailed();
+
+        uint256 balance = abi.decode(ret, (uint256));
+        if (balance == 0) revert ZeroBalance();
+
+        bytes memory data = abi.encodeWithSelector(
+            IERC20Minimal.transfer.selector,
+            SAFE_TREASURY,
+            balance
+        );
+        bool ok = ISafeAvatar(AVATAR).execTransactionFromModule(
+            token,
+            0,
+            data,
+            ISafeAvatar.Operation.Call
+        );
+        if (!ok) revert ExecutionFailed();
+        emit ERC20SweptToTreasury(token, balance, msg.sender);
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal Helpers
+    // -------------------------------------------------------------------------
+
+    function _executeAllowlisted(address target, bytes4 selector) internal {
+        if (!isProtectedTarget[target]) revert TargetNotProtected();
+
+        if (msg.sender != owner && actionCooldownSeconds > 0) {
+            uint256 last = lastActionAt[target];
+            if (last != 0 && block.timestamp < last + actionCooldownSeconds) {
+                revert CooldownActive(last + actionCooldownSeconds);
             }
         }
-    }
 
-    /*//////////////////////////////////////////////////////////////
-                     GOVERNANCE CONFIGURATION (SAFE ONLY)
-    //////////////////////////////////////////////////////////////*/
+        lastActionAt[target] = block.timestamp;
 
-    /**
-     * @notice Registers or revokes a target contract for emergency pausing.
-     * @dev Can ONLY be called by the Safe `AVATAR` multisig itself.
-     */
-    function setProtectedTarget(address target, bool protected) external onlyAvatarGovernance {
-        if (target == address(0)) revert ZeroAddressNotAllowed();
-        isProtectedTarget[target] = protected;
-        emit ProtectedTargetUpdated(target, protected);
-    }
-
-    /**
-     * @notice Rotates the authorized GuardianX KMS operator address.
-     * @dev Can ONLY be called by the Safe `AVATAR` multisig itself.
-     */
-    function rotateGuardianOperator(address newOperator) external onlyAvatarGovernance {
-        if (newOperator == address(0)) revert ZeroAddressNotAllowed();
-        address previous = guardianOperator;
-        guardianOperator = newOperator;
-        emit GuardianOperatorRotated(previous, newOperator);
-    }
-
-    /*//////////////////////////////////////////////////////////////
-                SCOPED EMERGENCY CIRCUIT-BREAKER ACTIONS
-    //////////////////////////////////////////////////////////////*/
-
-    /**
-     * @notice Triggers an immediate `pause()` (0x8456cb59) on a protected protocol contract via the Safe Avatar.
-     * @dev Calldata is constructed deterministically inside this contract; operator cannot pass arbitrary bytes.
-     * @param targetContract The registered protocol contract to pause.
-     */
-    function triggerEmergencyPause(address targetContract)
-        external
-        onlyGuardianOperator
-        checkAndUpdateCooldown
-    {
-        if (!isProtectedTarget[targetContract]) {
-            revert TargetNotProtected(targetContract);
-        }
-
-        bool ok = AVATAR.execTransactionFromModule(
-            targetContract,
+        bool ok = ISafeAvatar(AVATAR).execTransactionFromModule(
+            target,
             0,
-            abi.encodeWithSelector(PAUSE_SELECTOR),
+            abi.encodeWithSelector(selector),
             ISafeAvatar.Operation.Call
         );
-
-        if (!ok) {
-            revert ModuleExecutionFailed(targetContract, PAUSE_SELECTOR);
-        }
-
-        emit EmergencyPauseTriggered(msg.sender, targetContract, PAUSE_SELECTOR, block.timestamp);
+        if (!ok) revert ExecutionFailed();
+        emit EmergencyActionExecuted(target, selector, msg.sender);
     }
 
-    /**
-     * @notice Triggers an immediate `freezeVault()` (0x62a5af3b) on a protected vault contract via the Safe Avatar.
-     * @param targetVault The registered vault contract to freeze.
-     */
-    function triggerEmergencyFreezeVault(address targetVault)
-        external
-        onlyGuardianOperator
-        checkAndUpdateCooldown
-    {
-        if (!isProtectedTarget[targetVault]) {
-            revert TargetNotProtected(targetVault);
-        }
+    function _sweepNative(uint256 amount) internal {
+        if (amount == 0) revert ZeroAmount();
+        uint256 available = AVATAR.balance;
+        if (available < amount) revert InsufficientBalance(available, amount);
 
-        bool ok = AVATAR.execTransactionFromModule(
-            targetVault,
-            0,
-            abi.encodeWithSelector(FREEZE_VAULT_SELECTOR),
-            ISafeAvatar.Operation.Call
-        );
-
-        if (!ok) {
-            revert ModuleExecutionFailed(targetVault, FREEZE_VAULT_SELECTOR);
-        }
-
-        emit EmergencyPauseTriggered(msg.sender, targetVault, FREEZE_VAULT_SELECTOR, block.timestamp);
-    }
-
-    /**
-     * @notice Sweeps all native ETH held by the `AVATAR` strictly to the immutable `SAFE_TREASURY`.
-     * @dev Recipient is hardcoded to `SAFE_TREASURY`; operator cannot redirect funds to any other address.
-     */
-    function sweepNativeToSafeTreasury()
-        external
-        onlyGuardianOperator
-        checkAndUpdateCooldown
-        returns (uint256 sweptAmount)
-    {
-        sweptAmount = address(AVATAR).balance;
-        if (sweptAmount == 0) {
-            revert NothingToSweep();
-        }
-
-        bool ok = AVATAR.execTransactionFromModule(
+        bool ok = ISafeAvatar(AVATAR).execTransactionFromModule(
             SAFE_TREASURY,
-            sweptAmount,
+            amount,
             "",
             ISafeAvatar.Operation.Call
         );
-
-        if (!ok) {
-            revert ModuleExecutionFailed(SAFE_TREASURY, bytes4(0));
-        }
-
-        emit EmergencySweepExecuted(
-            msg.sender,
-            address(0),
-            SAFE_TREASURY,
-            sweptAmount,
-            block.timestamp
-        );
-    }
-
-    /**
-     * @notice Sweeps the entire ERC-20 token balance held by `AVATAR` strictly to the immutable `SAFE_TREASURY`.
-     * @param token Address of the ERC-20 token contract.
-     */
-    function sweepERC20ToSafeTreasury(address token)
-        external
-        onlyGuardianOperator
-        checkAndUpdateCooldown
-        returns (uint256 sweptAmount)
-    {
-        if (token == address(0)) revert ZeroAddressNotAllowed();
-
-        sweptAmount = IERC20Minimal(token).balanceOf(address(AVATAR));
-        if (sweptAmount == 0) {
-            revert NothingToSweep();
-        }
-
-        bytes memory transferCalldata = abi.encodeWithSelector(
-            ERC20_TRANSFER_SELECTOR,
-            SAFE_TREASURY,
-            sweptAmount
-        );
-
-        bool ok = AVATAR.execTransactionFromModule(
-            token,
-            0,
-            transferCalldata,
-            ISafeAvatar.Operation.Call
-        );
-
-        if (!ok) {
-            revert ModuleExecutionFailed(token, ERC20_TRANSFER_SELECTOR);
-        }
-
-        emit EmergencySweepExecuted(
-            msg.sender,
-            token,
-            SAFE_TREASURY,
-            sweptAmount,
-            block.timestamp
-        );
+        if (!ok) revert ExecutionFailed();
+        emit NativeSweptToTreasury(amount, msg.sender);
     }
 }

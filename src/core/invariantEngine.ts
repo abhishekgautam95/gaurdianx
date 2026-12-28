@@ -1,153 +1,182 @@
-import {
-  InvariantContext,
+import type {
+  ChainStateSnapshot,
   InvariantRule,
   InvariantViolation,
-  RiskSeverity,
-  RiskTier,
-} from '../types/index.js';
+  TransactionCandidate,
+} from '../types/index.ts';
 
-/**
- * Built-in invariant rules for common DeFi / Vault protection scenarios.
- */
+function normalizeAddress(addr: string): string {
+  return addr.toLowerCase();
+}
+
+function getAccount(snapshot: ChainStateSnapshot, target: string) {
+  const key = normalizeAddress(target);
+  const direct = snapshot.accounts[target];
+  if (direct) return direct;
+  const match = Object.keys(snapshot.accounts).find((k) => normalizeAddress(k) === key);
+  return match ? snapshot.accounts[match] : undefined;
+}
+
+function formatEth(wei: bigint): string {
+  const whole = wei / 10n ** 18n;
+  const frac = ((wei % 10n ** 18n) * 100n) / 10n ** 18n;
+  return `${whole}.${frac.toString().padStart(2, '0')} ETH`;
+}
+
 export const BuiltInInvariants = {
-  /**
-   * Ensures a vault or protocol pool never loses more than `maxDrainPercentage`% of its balance in a single transaction.
-   */
-  maxBalanceDrainPercentage(
-    contractAddress: string,
-    maxDrainPercentage: number,
-    severity: RiskSeverity = 'critical'
-  ): InvariantRule {
-    const normalizedAddr = contractAddress.toLowerCase();
-    return {
-      id: `invariant:max-balance-drain-${maxDrainPercentage}pct`,
-      description: `Contract ${contractAddress} balance must not drop by more than ${maxDrainPercentage}% in a single tx`,
-      severity,
-      recommendedTier: RiskTier.LEVEL_3_CIRCUIT_BREAKER,
-      evaluate: (ctx: InvariantContext): boolean => {
-        const preBal = ctx.preState.balances[normalizedAddr] ?? 0n;
-        const postBal = ctx.postState.balances[normalizedAddr] ?? 0n;
-        if (preBal === 0n || postBal >= preBal) {
-          return true;
-        }
-        const drained = preBal - postBal;
-        const drainBps = Number((drained * 10000n) / preBal);
-        return drainBps <= maxDrainPercentage * 100;
-      },
-    };
-  },
+  maxBalanceDrainPercentage(target: string, maxDrainPercent: number): InvariantRule {
+    if (maxDrainPercent < 0 || maxDrainPercent > 100) {
+      throw new Error('maxDrainPercent must be between 0 and 100');
+    }
 
-  /**
-   * Prevents unauthorized modification of critical storage slots (e.g., EIP-1967 implementation slot or owner slot).
-   */
-  immutableStorageSlot(
-    contractAddress: string,
-    slotHex: string,
-    authorizedCallers: string[] = []
-  ): InvariantRule {
-    const normalizedAddr = contractAddress.toLowerCase();
-    const normalizedCallers = new Set(authorizedCallers.map((c) => c.toLowerCase()));
     return {
-      id: `invariant:immutable-slot-${slotHex.slice(0, 10)}`,
-      description: `Storage slot ${slotHex} on ${contractAddress} must not be mutated by unauthorized callers`,
+      id: `vault-max-drain-${maxDrainPercent}pct`,
+      description: `Reserve balance for ${target} must not drop by more than ${maxDrainPercent}% in a single transaction/block.`,
+      target,
       severity: 'critical',
-      recommendedTier: RiskTier.LEVEL_3_CIRCUIT_BREAKER,
-      evaluate: (ctx: InvariantContext): boolean => {
-        const preVal = ctx.preState.storageSlots[normalizedAddr]?.[slotHex];
-        const postVal = ctx.postState.storageSlots[normalizedAddr]?.[slotHex];
-        if (preVal === postVal) {
-          return true;
+      evaluate(preState, postState) {
+        const pre = getAccount(preState, target);
+        const post = getAccount(postState, target);
+        if (!pre || !post || pre.balanceWei <= 0n) return null;
+
+        if (post.balanceWei >= pre.balanceWei) return null;
+        const dropWei = pre.balanceWei - post.balanceWei;
+        const dropPercentTimes100 = (dropWei * 10000n) / pre.balanceWei;
+        const thresholdTimes100 = BigInt(Math.round(maxDrainPercent * 100));
+
+        if (dropPercentTimes100 > thresholdTimes100) {
+          const dropPct = (Number(dropPercentTimes100) / 100).toFixed(2);
+          return {
+            invariantId: `vault-max-drain-${maxDrainPercent}pct`,
+            description: `Reserve balance dropped ${dropPct}%, exceeding max threshold of ${maxDrainPercent}%`,
+            target,
+            severity: 'critical',
+            details: `Pre-state ${formatEth(pre.balanceWei)} -> Post-state ${formatEth(post.balanceWei)} (drain: ${dropPct}%)`,
+            preValue: pre.balanceWei.toString(),
+            postValue: post.balanceWei.toString(),
+          };
         }
-        return normalizedCallers.has(ctx.tx.from.toLowerCase());
+
+        return null;
       },
     };
   },
 
-  /**
-   * Prevents flash-loan or large single-tx reserve ratio distortion beyond threshold.
-   */
-  minimumProtocolLiquidity(
-    protocolAddress: string,
-    minLiquidityWei: bigint
-  ): InvariantRule {
-    const normalizedAddr = protocolAddress.toLowerCase();
+  immutableStorageSlot(target: string, slot: string): InvariantRule {
     return {
-      id: `invariant:min-liquidity-${normalizedAddr.slice(0, 8)}`,
-      description: `Protocol liquidity for ${protocolAddress} must remain above ${minLiquidityWei.toString()} wei`,
-      severity: 'high',
-      recommendedTier: RiskTier.LEVEL_2_THROTTLE,
-      evaluate: (ctx: InvariantContext): boolean => {
-        const postLiq = ctx.postState.protocolLiquidity[normalizedAddr];
-        if (postLiq === undefined) return true;
-        return postLiq >= minLiquidityWei;
+      id: 'eip1967-impl-slot-immutable',
+      description: `Storage slot ${slot} on ${target} must remain immutable.`,
+      target,
+      severity: 'critical',
+      evaluate(preState, postState) {
+        const pre = getAccount(preState, target);
+        const post = getAccount(postState, target);
+        if (!pre?.storage || !post?.storage) return null;
+
+        const preVal = pre.storage[slot];
+        const postVal = post.storage[slot];
+        if (preVal === undefined || postVal === undefined) return null;
+
+        if (preVal.toLowerCase() !== postVal.toLowerCase()) {
+          return {
+            invariantId: 'eip1967-impl-slot-immutable',
+            description: `Protected storage slot ${slot} mutated during execution`,
+            target,
+            severity: 'critical',
+            details: `Slot changed from ${preVal} to ${postVal}`,
+            preValue: preVal,
+            postValue: postVal,
+          };
+        }
+
+        return null;
       },
+    };
+  },
+
+  maxTotalSupplyDeltaPercentage(target: string, maxDeltaPercent: number): InvariantRule {
+    return {
+      id: `supply-max-delta-${maxDeltaPercent}pct`,
+      description: `Total supply on ${target} must not change by more than ${maxDeltaPercent}% in a single block.`,
+      target,
+      severity: 'high',
+      evaluate(preState, postState) {
+        const pre = getAccount(preState, target);
+        const post = getAccount(postState, target);
+        if (
+          !pre?.totalSupplyWei
+          || !post?.totalSupplyWei
+          || pre.totalSupplyWei <= 0n
+        ) {
+          return null;
+        }
+
+        const delta = post.totalSupplyWei > pre.totalSupplyWei
+          ? post.totalSupplyWei - pre.totalSupplyWei
+          : pre.totalSupplyWei - post.totalSupplyWei;
+        const deltaPctTimes100 = (delta * 10000n) / pre.totalSupplyWei;
+        if (deltaPctTimes100 > BigInt(Math.round(maxDeltaPercent * 100))) {
+          const pct = (Number(deltaPctTimes100) / 100).toFixed(2);
+          return {
+            invariantId: `supply-max-delta-${maxDeltaPercent}pct`,
+            description: `Total supply changed by ${pct}%, exceeding limit of ${maxDeltaPercent}%`,
+            target,
+            severity: 'high',
+            details: `Pre-supply ${pre.totalSupplyWei} -> Post-supply ${post.totalSupplyWei}`,
+            preValue: pre.totalSupplyWei.toString(),
+            postValue: post.totalSupplyWei.toString(),
+          };
+        }
+
+        return null;
+      },
+    };
+  },
+
+  custom(
+    id: string,
+    description: string,
+    target: string,
+    evaluator: InvariantRule['evaluate'],
+    severity: InvariantViolation['severity'] = 'high'
+  ): InvariantRule {
+    return {
+      id,
+      description,
+      target,
+      severity,
+      evaluate: evaluator,
     };
   },
 };
 
-/**
- * Deterministic state-invariant evaluation engine.
- * Evaluates registered invariant rules against pre- and post-transaction state snapshots.
- */
 export class InvariantEngine {
-  private readonly rules: Map<string, InvariantRule> = new Map();
+  private readonly rules: InvariantRule[];
 
-  constructor(initialRules: InvariantRule[] = []) {
-    for (const rule of initialRules) {
-      this.registerRule(rule);
-    }
+  constructor(rules: InvariantRule[] = []) {
+    this.rules = [...rules];
   }
 
-  public registerRule(rule: InvariantRule): void {
-    this.rules.set(rule.id, rule);
+  addRule(rule: InvariantRule): void {
+    this.rules.push(rule);
   }
 
-  public removeRule(ruleId: string): boolean {
-    return this.rules.delete(ruleId);
+  getRules(): readonly InvariantRule[] {
+    return this.rules;
   }
 
-  public getRules(): InvariantRule[] {
-    return Array.from(this.rules.values());
-  }
-
-  /**
-   * Evaluates all registered invariants against a transaction context.
-   * Returns a list of violations (empty if all invariants hold).
-   */
-  public async evaluateAll(ctx: InvariantContext): Promise<InvariantViolation[]> {
+  evaluateAll(
+    preState: ChainStateSnapshot,
+    postState: ChainStateSnapshot,
+    tx: TransactionCandidate
+  ): InvariantViolation[] {
     const violations: InvariantViolation[] = [];
-
-    for (const rule of this.rules.values()) {
-      const passed = await rule.evaluate(ctx);
-      if (!passed) {
-        violations.push({
-          ruleId: rule.id,
-          description: rule.description,
-          severity: rule.severity,
-          recommendedTier: rule.recommendedTier ?? this.mapSeverityToTier(rule.severity),
-          metadata: {
-            txHash: ctx.tx.txHash,
-            from: ctx.tx.from,
-            to: ctx.tx.to,
-            blockNumber: ctx.postState.blockNumber,
-          },
-        });
+    for (const rule of this.rules) {
+      const violation = rule.evaluate(preState, postState, tx);
+      if (violation) {
+        violations.push(violation);
       }
     }
-
     return violations;
-  }
-
-  private mapSeverityToTier(severity: RiskSeverity): RiskTier {
-    switch (severity) {
-      case 'critical':
-        return RiskTier.LEVEL_3_CIRCUIT_BREAKER;
-      case 'high':
-        return RiskTier.LEVEL_2_THROTTLE;
-      case 'medium':
-      case 'low':
-      default:
-        return RiskTier.LEVEL_1_SOFT_ALERT;
-    }
   }
 }

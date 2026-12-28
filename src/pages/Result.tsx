@@ -1,394 +1,338 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
-  Shield,
+  ShieldAlert,
+  ShieldCheck,
   AlertTriangle,
-  XCircle,
-  CheckCircle,
-  Info,
-  Terminal,
-  GitCompare,
-  Download,
   Copy,
+  Check,
+  FileCode2,
   Radio,
+  Download,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import type { AnalysisReport, Severity } from '../types/index';
 
-interface HistoricalReplaySummary {
-  title: string;
-  protocol: string;
-  date: string;
-  historicalLossUsd: string;
-  attackCategory: string;
-  summary: string;
-  preVaultBalanceEth: string;
-  postVaultBalanceWithoutGuardianEth: string;
-  postVaultBalanceWithGuardianEth: string;
+function isValidReport(raw: unknown): raw is AnalysisReport {
+  if (!raw || typeof raw !== 'object') return false;
+  const r = raw as Record<string, unknown>;
+  return (
+    typeof r.riskScore === 'number'
+    && (r.riskTier === 1 || r.riskTier === 2 || r.riskTier === 3)
+    && typeof r.verdict === 'string'
+    && typeof r.chain === 'string'
+    && typeof r.targetContract === 'string'
+    && typeof r.explanation === 'string'
+    && Array.isArray(r.flags)
+    && r.simulation !== null
+    && typeof r.simulation === 'object'
+    && r.mitigation !== null
+    && typeof r.mitigation === 'object'
+  );
 }
 
-interface AnalysisResult {
-  riskScore: number;
-  verdict: string;
-  riskTier?: number;
-  explanation: string;
-  flags: string[];
-  chain: string;
-  txHash: string;
-  foundryPoE?: string;
-  mitigationBundleHash?: string;
-  mitigationActions?: string[];
-  historicalReplay?: HistoricalReplaySummary;
-}
-
-const MULTI_BUILDER_RELAYS = [
-  { name: 'Flashbots Protect', endpoint: 'relay.flashbots.net', latency: '16ms', status: 'INCLUDED (Block +0)' },
-  { name: 'Titan Builder', endpoint: 'rpc.titanbuilder.xyz', latency: '12ms', status: 'ACCEPTED' },
-  { name: 'Beaverbuild', endpoint: 'rpc.beaverbuild.org', latency: '19ms', status: 'ACCEPTED' },
-  { name: 'MEV-Blocker', endpoint: 'rpc.mevblocker.io', latency: '15ms', status: 'ACCEPTED' },
-];
+const SEVERITY_BADGE: Record<Severity, string> = {
+  critical: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+  high: 'bg-orange-500/15 text-orange-300 border-orange-500/40',
+  medium: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+  low: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
+  info: 'bg-slate-700/50 text-slate-300 border-slate-600',
+};
 
 const Result = () => {
-  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const location = useLocation();
+  const [report, setReport] = useState<AnalysisReport | null>(null);
   const [copiedPoE, setCopiedPoE] = useState(false);
-  const [copiedReport, setCopiedReport] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   useEffect(() => {
-    const savedResult = localStorage.getItem('analysisResult');
-    if (savedResult) {
-      setResult(JSON.parse(savedResult));
+    const stateReport = (location.state as { report?: unknown } | null)?.report;
+    if (isValidReport(stateReport)) {
+      setReport(stateReport);
+      return;
     }
-  }, []);
 
-  if (!result) {
+    try {
+      const saved = localStorage.getItem('guardianx_last_report');
+      if (saved) {
+        const parsed: unknown = JSON.parse(saved);
+        if (isValidReport(parsed)) {
+          setReport(parsed);
+        } else {
+          localStorage.removeItem('guardianx_last_report');
+          setReport(null);
+        }
+      }
+    } catch {
+      localStorage.removeItem('guardianx_last_report');
+      setReport(null);
+    }
+  }, [location.state]);
+
+  if (!report) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-white">
-        <div className="text-center bg-slate-900 border border-slate-800 p-8 rounded-2xl">
-          <p className="text-slate-400 mb-4">No simulation result found in session.</p>
-          <Link to="/analyze" className="text-indigo-400 hover:underline font-semibold">
-            Return to Command Center
+      <div className="min-h-screen flex items-center justify-center px-4">
+        <div className="rounded-2xl bg-slate-900 border border-slate-800 p-8 text-center max-w-md w-full">
+          <p className="text-white font-semibold mb-2">No analysis report loaded</p>
+          <p className="text-sm text-slate-400 mb-6">
+            Run a custom simulation or replay an exploit scenario from the Attack Sandbox.
+          </p>
+          <Link
+            to="/analyze"
+            className="inline-block bg-gradient-to-r from-sky-500 to-violet-600 text-white px-6 py-2.5 rounded-lg text-sm font-semibold"
+          >
+            Go to Sandbox
           </Link>
         </div>
       </div>
     );
   }
 
-  const getRiskColor = (score: number) => {
-    if (score < 30) return 'green';
-    if (score < 70) return 'yellow';
-    return 'red';
+  const tierStyle = report.riskTier === 3
+    ? {
+        icon: <ShieldAlert className="h-8 w-8 text-rose-400" />,
+        bar: 'from-rose-500 to-orange-500',
+        badge: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+      }
+    : report.riskTier === 2
+      ? {
+          icon: <AlertTriangle className="h-8 w-8 text-amber-400" />,
+          bar: 'from-amber-400 to-orange-400',
+          badge: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+        }
+      : {
+          icon: <ShieldCheck className="h-8 w-8 text-emerald-400" />,
+          bar: 'from-emerald-400 to-sky-400',
+          badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
+        };
+
+  const handleCopyPoE = async () => {
+    if (!report.simulation.proofOfExploit) return;
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(report.simulation.proofOfExploit.soliditySource);
+      setCopiedPoE(true);
+      setTimeout(() => setCopiedPoE(false), 2000);
+    } catch {
+      setCopiedPoE(false);
+      setCopyError('Clipboard blocked by browser. Use Download instead.');
+    }
   };
 
-  const getRiskIcon = (score: number) => {
-    if (score < 30) return <CheckCircle className="h-8 w-8 text-emerald-400" />;
-    if (score < 70) return <AlertTriangle className="h-8 w-8 text-amber-400" />;
-    return <XCircle className="h-8 w-8 text-red-400" />;
-  };
-
-  const getRiskVerdict = (score: number) => {
-    if (score < 30) return 'Safe (Invariants Verified)';
-    if (score < 70) return 'Elevated Risk (Tier-2 Throttle)';
-    return 'Critical Threat (Tier-3 Active Mitigation)';
-  };
-
-  const handleDownloadFoundryPoE = () => {
-    if (!result.foundryPoE) return;
-    const blob = new Blob([result.foundryPoE], { type: 'text/plain;charset=utf-8' });
+  const handleDownloadPoE = () => {
+    if (!report.simulation.proofOfExploit) return;
+    const blob = new Blob([report.simulation.proofOfExploit.soliditySource], {
+      type: 'text/plain;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `GuardianXExploitPoE_${(result.txHash || 'test').slice(0, 10)}.t.sol`;
-    a.click();
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = report.simulation.proofOfExploit.fileName;
+    link.click();
     URL.revokeObjectURL(url);
   };
 
-  const riskColor = getRiskColor(result.riskScore);
-  const riskIcon = getRiskIcon(result.riskScore);
-  const verdict = result.verdict || getRiskVerdict(result.riskScore);
+  const handleDownloadJson = () => {
+    const blob = new Blob([JSON.stringify(report, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `guardianx-report-${report.chain}-tier${report.riskTier}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
-    <div className="min-h-screen py-14 text-white">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Header */}
-        <motion.div
-          initial={{ y: 30, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.6 }}
-          className="mb-8"
-        >
-          <Link
-            to="/analyze"
-            className="inline-flex items-center text-indigo-400 hover:text-indigo-300 text-sm font-medium mb-4"
-          >
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Command Center
+    <div className="min-h-screen py-14">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+        <div>
+          <Link to="/analyze" className="inline-flex items-center gap-2 text-sm text-sky-400 hover:text-sky-300 mb-4">
+            <ArrowLeft className="h-4 w-4" />
+            Back to Attack Sandbox
           </Link>
-          <h1 className="text-4xl font-extrabold text-white mb-2 tracking-tight">
-            Transaction Security &amp; Proof-of-Exploit Report
-          </h1>
-          <div className="flex flex-wrap items-center gap-4 text-sm text-slate-400">
-            <span>
-              Network: <strong className="text-white capitalize">{result.chain}</strong>
-            </span>
-            {result.txHash && (
-              <span className="break-all">
-                Tx Hash:{' '}
-                <code className="bg-slate-900 border border-slate-800 px-2.5 py-1 rounded text-indigo-300 font-mono text-xs">
-                  {result.txHash}
-                </code>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-3xl font-bold text-white">Security Telemetry Report</h1>
+              <span className={`text-xs font-mono font-semibold px-3 py-1 rounded-full border ${tierStyle.badge}`}>
+                TIER {report.riskTier}
               </span>
-            )}
-          </div>
-        </motion.div>
-
-        {/* Visual Verification State Diff Card (Historical Replay) */}
-        {result.historicalReplay && (
-          <motion.div
-            initial={{ y: 30, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ duration: 0.6, delay: 0.05 }}
-            className="bg-gradient-to-br from-slate-900 via-indigo-950/90 to-slate-900 border border-indigo-500/30 text-white rounded-2xl shadow-2xl p-8 mb-8"
-          >
-            <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
-              <div className="flex items-center space-x-2.5">
-                <GitCompare className="h-6 w-6 text-amber-400" />
-                <h3 className="text-2xl font-bold">
-                  Historical Attack Replay: {result.historicalReplay.title}
-                </h3>
-              </div>
-              <span className="px-3 py-1 rounded-full bg-red-500/20 border border-red-400/40 text-red-200 text-xs font-semibold">
-                Historical Loss: {result.historicalReplay.historicalLossUsd} ({result.historicalReplay.date})
+              <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-slate-800 text-slate-300">
+                {report.chain.toUpperCase()}
               </span>
             </div>
-            <p className="text-sm text-indigo-200 mb-6">{result.historicalReplay.summary}</p>
+            <button
+              type="button"
+              onClick={handleDownloadJson}
+              className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-sky-500/50 hover:text-white transition-colors"
+            >
+              <Download className="h-3.5 w-3.5 text-sky-400" />
+              Export JSON
+            </button>
+          </div>
+          <p className="text-xs font-mono text-slate-400 mt-2 break-all">
+            Target: {report.targetContract}
+            {report.txHash ? ` · Tx: ${report.txHash}` : ''}
+          </p>
+        </div>
 
-            <div className="grid md:grid-cols-3 gap-4">
-              <div className="bg-slate-950/70 rounded-xl p-4 border border-white/10">
-                <div className="text-xs text-indigo-200 uppercase font-semibold mb-1">
-                  Pre-Attack Vault Reserve
-                </div>
-                <div className="text-xl font-bold font-mono text-white">
-                  {result.historicalReplay.preVaultBalanceEth}
-                </div>
-              </div>
-
-              <div className="bg-red-500/15 rounded-xl p-4 border border-red-400/30">
-                <div className="text-xs text-red-200 uppercase font-semibold mb-1">
-                  Unprotected Post-State (Drained)
-                </div>
-                <div className="text-xl font-bold font-mono text-red-300">
-                  {result.historicalReplay.postVaultBalanceWithoutGuardianEth}
-                </div>
-              </div>
-
-              <div className="bg-emerald-500/15 rounded-xl p-4 border border-emerald-400/30">
-                <div className="text-xs text-emerald-200 uppercase font-semibold mb-1">
-                  GuardianX Protected State
-                </div>
-                <div className="text-lg font-bold font-mono text-emerald-300">
-                  {result.historicalReplay.postVaultBalanceWithGuardianEth}
-                </div>
+        {/* Verdict & Score Card */}
+        <motion.div
+          initial={{ y: 20, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          className="rounded-2xl bg-slate-900/80 border border-slate-800 p-6 sm:p-8"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+            <div className="flex items-center gap-4">
+              {tierStyle.icon}
+              <div>
+                <h2 className="text-2xl font-bold text-white">{report.verdict}</h2>
+                <p className="text-sm text-slate-400 mt-0.5">{report.explanation}</p>
               </div>
             </div>
-          </motion.div>
-        )}
-
-        {/* Risk Score Card */}
-        <motion.div
-          initial={{ y: 30, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.6, delay: 0.1 }}
-          className="bg-slate-900/90 border border-slate-800 rounded-2xl shadow-2xl p-8 mb-8"
-        >
-          <div className="text-center mb-8">
-            <div className="flex justify-center mb-3">{riskIcon}</div>
-            <h2 className="text-3xl font-extrabold text-white mb-2">{verdict}</h2>
-            <p className="text-slate-400 font-mono text-sm">
-              Deterministic Risk Score: <strong className="text-white">{result.riskScore}/100</strong>{' '}
-              {result.riskTier ? `• Active Mitigation Tier ${result.riskTier}` : ''}
-            </p>
+            <div className="text-right shrink-0">
+              <div className="text-4xl font-bold font-mono text-white">{report.riskScore}</div>
+              <div className="text-xs font-mono text-slate-400">/ 100 RISK SCORE</div>
+            </div>
           </div>
 
-          {/* Progress Bar */}
-          <div className="relative">
-            <div className="w-full bg-slate-800 rounded-full h-5 mb-3 overflow-hidden">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${result.riskScore}%` }}
-                transition={{ duration: 1.2, delay: 0.3 }}
-                className={`h-5 rounded-full ${
-                  riskColor === 'green'
-                    ? 'bg-gradient-to-r from-emerald-500 to-emerald-400'
-                    : riskColor === 'yellow'
-                      ? 'bg-gradient-to-r from-amber-500 to-amber-400'
-                      : 'bg-gradient-to-r from-red-600 to-amber-500'
-                }`}
-              ></motion.div>
-            </div>
-            <div className="flex justify-between text-xs font-mono text-slate-400">
-              <span>Tier 1: Safe / Log</span>
-              <span>Tier 2: Rate-Limit / Timelock</span>
-              <span>Tier 3: Private Relay Circuit Breaker</span>
-            </div>
+          <div className="w-full h-3 rounded-full bg-slate-800 overflow-hidden">
+            <motion.div
+              initial={{ width: 0 }}
+              animate={{ width: `${report.riskScore}%` }}
+              transition={{ duration: 0.7 }}
+              className={`h-full rounded-full bg-gradient-to-r ${tierStyle.bar}`}
+            />
+          </div>
+          <div className="flex justify-between text-[11px] font-mono text-slate-500 mt-2">
+            <span>TIER 1 (0–39)</span>
+            <span>TIER 2 (40–84)</span>
+            <span>TIER 3 (85–100)</span>
           </div>
         </motion.div>
 
-        {/* Explanation & Multi-Builder Private Relay Telemetry Card */}
-        <motion.div
-          initial={{ y: 30, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.6, delay: 0.2 }}
-          className="bg-slate-900/90 border border-slate-800 rounded-2xl shadow-2xl p-8 mb-8"
-        >
-          <div className="flex items-center mb-4">
-            <Info className="h-6 w-6 text-indigo-400 mr-2.5" />
-            <h3 className="text-2xl font-bold text-white">Simulation &amp; Invariant Analysis</h3>
+        {/* Benchmark Reserve Protection Card */}
+        {report.benchmark && (
+          <div className="grid sm:grid-cols-3 gap-4">
+            <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-5">
+              <div className="text-xs font-mono text-slate-400 mb-1">PRE-ATTACK RESERVE</div>
+              <div className="text-2xl font-mono font-bold text-white">{report.benchmark.preReserveEth}</div>
+            </div>
+            <div className="rounded-xl bg-rose-950/30 border border-rose-500/30 p-5">
+              <div className="text-xs font-mono text-rose-300 mb-1">UNPROTECTED POST-STATE</div>
+              <div className="text-2xl font-mono font-bold text-rose-400">{report.benchmark.unprotectedPostReserveEth}</div>
+            </div>
+            <div className="rounded-xl bg-emerald-950/30 border border-emerald-500/30 p-5">
+              <div className="text-xs font-mono text-emerald-300 mb-1">GUARDIANX PROTECTED</div>
+              <div className="text-2xl font-mono font-bold text-emerald-400">{report.benchmark.protectedReserveEth}</div>
+            </div>
           </div>
-          <p className="text-slate-300 leading-relaxed">{result.explanation}</p>
-
-          {result.mitigationBundleHash && (
-            <div className="mt-6 p-5 bg-red-950/40 border border-red-500/40 rounded-xl space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <p className="text-sm font-bold text-red-200 flex items-center gap-2">
-                  <Radio className="h-4 w-4 text-amber-400 animate-pulse" />
-                  <span>Multi-Builder Front-Run Rescue Bundle Dispatched (Zero Public Mempool Leakage)</span>
-                </p>
-                <span className="text-xs px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 font-mono">
-                  Safe&#123;Wallet&#125; Zodiac Module Verified
-                </span>
-              </div>
-              <div className="text-xs text-slate-300 font-mono break-all bg-slate-950/80 p-3 rounded-lg border border-slate-800">
-                <div>Bundle Hash: {result.mitigationBundleHash}</div>
-                {result.mitigationActions && (
-                  <div className="mt-1 text-amber-300">
-                    Executed Emergency Calls: <code>{result.mitigationActions.join('(), ')}()</code>
-                  </div>
-                )}
-              </div>
-
-              <div className="grid sm:grid-cols-4 gap-3 pt-1">
-                {MULTI_BUILDER_RELAYS.map((relay) => (
-                  <div
-                    key={relay.name}
-                    className="bg-slate-950/90 border border-slate-800 rounded-lg p-3 text-xs"
-                  >
-                    <div className="font-bold text-white mb-0.5">{relay.name}</div>
-                    <div className="text-slate-500 font-mono text-[11px] mb-1">{relay.endpoint}</div>
-                    <div className="flex items-center justify-between font-mono text-[11px]">
-                      <span className="text-emerald-400">{relay.status}</span>
-                      <span className="text-slate-400">{relay.latency}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </motion.div>
-
-        {/* Proof of Exploit Foundry Test Card */}
-        {result.foundryPoE && (
-          <motion.div
-            initial={{ y: 30, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ duration: 0.6, delay: 0.25 }}
-            className="bg-slate-900 border border-emerald-500/30 text-slate-100 rounded-2xl shadow-2xl p-8 mb-8"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-              <div className="flex items-center">
-                <Terminal className="h-6 w-6 text-emerald-400 mr-2.5" />
-                <h3 className="text-2xl font-bold text-white">
-                  Auto-Generated Foundry Proof-of-Exploit (<code>.t.sol</code>)
-                </h3>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(result.foundryPoE || '');
-                    setCopiedPoE(true);
-                    setTimeout(() => setCopiedPoE(false), 2000);
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 flex items-center space-x-1.5"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>{copiedPoE ? 'Copied!' : 'Copy .t.sol'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadFoundryPoE}
-                  className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center space-x-1.5"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Download .t.sol</span>
-                </button>
-              </div>
-            </div>
-            <pre className="text-xs font-mono overflow-x-auto bg-slate-950 border border-slate-800 p-4 rounded-xl leading-relaxed text-emerald-300">
-              {result.foundryPoE}
-            </pre>
-          </motion.div>
         )}
 
-        {/* Flags Card */}
-        {result.flags && result.flags.length > 0 && (
-          <motion.div
-            initial={{ y: 30, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ duration: 0.6, delay: 0.3 }}
-            className="bg-slate-900/90 border border-slate-800 rounded-2xl shadow-2xl p-8 mb-8"
-          >
-            <div className="flex items-center mb-4">
-              <Shield className="h-6 w-6 text-purple-400 mr-2.5" />
-              <h3 className="text-2xl font-bold text-white">Detection &amp; Invariant Telemetry</h3>
-            </div>
-            <div className="space-y-3">
-              {result.flags.map((flag, index) => (
-                <motion.div
-                  key={index}
-                  initial={{ x: -20, opacity: 0 }}
-                  animate={{ x: 0, opacity: 1 }}
-                  transition={{ duration: 0.4, delay: 0.3 + index * 0.08 }}
-                  className="flex items-center p-3.5 bg-slate-950 border border-slate-800 rounded-xl font-mono text-xs text-slate-200"
+        {/* Detection Flags */}
+        {report.flags.length > 0 && (
+          <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-6">
+            <h3 className="text-lg font-bold text-white mb-4">Detection Flags</h3>
+            <div className="space-y-2.5">
+              {report.flags.map((flag, idx) => (
+                <div
+                  key={`${flag.code}-${idx}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/80 border border-slate-800 px-4 py-3 text-sm"
                 >
-                  <div className="w-2 h-2 bg-amber-400 rounded-full mr-3 flex-shrink-0"></div>
-                  <span>{flag}</span>
-                </motion.div>
+                  <span className="text-slate-200">{flag.message}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className={`text-[11px] font-mono uppercase px-2 py-0.5 rounded-full border ${SEVERITY_BADGE[flag.severity]}`}>
+                      {flag.severity}
+                    </span>
+                    <span className="text-xs font-mono text-slate-400">+{flag.points}</span>
+                  </div>
+                </div>
               ))}
             </div>
-          </motion.div>
+          </div>
         )}
 
-        {/* Action Buttons */}
-        <motion.div
-          initial={{ y: 30, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.6, delay: 0.4 }}
-          className="flex flex-col sm:flex-row gap-4"
-        >
-          <Link to="/analyze" className="flex-1">
-            <motion.button
-              whileHover={{ scale: 1.01 }}
-              whileTap={{ scale: 0.99 }}
-              className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white py-4 px-6 rounded-xl font-bold shadow-lg shadow-indigo-600/20 transition-all"
-            >
-              Simulate Another Transaction
-            </motion.button>
-          </Link>
+        {/* Multi-Builder Relay Telemetry */}
+        {report.mitigation.relayTelemetry.length > 0 && (
+          <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h3 className="text-lg font-bold text-white inline-flex items-center gap-2">
+                <Radio className="h-5 w-5 text-violet-400" />
+                Multi-Builder Private Relay Telemetry
+              </h3>
+              {report.mitigation.bundleHash && (
+                <code className="text-xs font-mono text-violet-300 bg-slate-950 px-2.5 py-1 rounded border border-slate-800">
+                  {report.mitigation.bundleHash.slice(0, 34)}...
+                </code>
+              )}
+            </div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {report.mitigation.relayTelemetry.map((relay) => (
+                <div key={relay.builder} className="rounded-xl bg-slate-950 border border-slate-800 p-4">
+                  <div className="text-sm font-semibold text-white mb-1">{relay.builder}</div>
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-slate-400">{relay.latencyMs}ms</span>
+                    <span className="text-emerald-400">{relay.status}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
-          <motion.button
-            whileHover={{ scale: 1.01 }}
-            whileTap={{ scale: 0.99 }}
-            onClick={() => {
-              const resultText = `GuardianX v2.2 Security Report\n\nRisk Score: ${result.riskScore}/100\nVerdict: ${verdict}\nChain: ${result.chain}\nTxHash: ${result.txHash}\n\nExplanation: ${result.explanation}`;
-              navigator.clipboard.writeText(resultText);
-              setCopiedReport(true);
-              setTimeout(() => setCopiedReport(false), 2000);
-            }}
-            className="flex-1 border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 py-4 px-6 rounded-xl font-bold transition-colors"
-          >
-            {copiedReport ? 'Security Report Copied!' : 'Copy Security Report'}
-          </motion.button>
-        </motion.div>
+        {/* Foundry PoE Viewer */}
+        {report.simulation.proofOfExploit && (
+          <div className="rounded-2xl bg-slate-900/80 border border-slate-800 overflow-hidden">
+            <div className="p-5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <FileCode2 className="h-5 w-5 text-amber-400" />
+                <h3 className="text-lg font-bold text-white">
+                  Auto-Generated Foundry PoE
+                </h3>
+                <code className="text-xs font-mono text-amber-300 bg-slate-950 px-2 py-0.5 rounded">
+                  {report.simulation.proofOfExploit.fileName}
+                </code>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadPoE}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5 text-sky-400" />
+                  Download
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyPoE}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700"
+                >
+                  {copiedPoE ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy `.t.sol`
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+            {copyError && (
+              <div role="alert" className="px-5 py-2 bg-rose-950/50 border-b border-rose-500/30 text-xs text-rose-300">
+                {copyError}
+              </div>
+            )}
+            <pre className="p-5 bg-slate-950 text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
+              <code>{report.simulation.proofOfExploit.soliditySource}</code>
+            </pre>
+          </div>
+        )}
       </div>
     </div>
   );

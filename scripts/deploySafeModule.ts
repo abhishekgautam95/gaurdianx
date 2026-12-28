@@ -1,51 +1,59 @@
-/**
- * GuardianXSafeModule Deployment & Verification Script
- * Usage: npx tsx scripts/deploySafeModule.ts
- */
-import { KmsSignerAdapter, MultisigSafeSignerAdapter } from '../src/signers/index.js';
-import { defaultGuardianXConfig } from '../src/core/config.js';
+import { deterministicHexDigest } from '../src/signers/index.ts';
 
 export interface SafeModuleDeploymentManifest {
-  contractName: 'GuardianXSafeModule';
-  network: string;
+  contractName: string;
+  solidityVersion: string;
   chainId: number;
-  avatarAddress: string;
-  immutableSafeTreasury: string;
-  guardianOperatorAddress: string;
-  protectedTargets: string[];
-  minCooldownSeconds: number;
-  deterministicDeploymentAddress: string;
-  timestamp: string;
+  avatar: string;
+  safeTreasury: string;
+  owner: string;
+  initialGuardian: string;
+  create2Salt: string;
+  allowedSelectors: {
+    pause: string;
+    freezeVault: string;
+  };
+  securityControls: string[];
+  generatedAt: string;
 }
 
-export async function generateSafeModuleDeploymentManifest(): Promise<SafeModuleDeploymentManifest> {
-  const kmsOperator = new KmsSignerAdapter({
-    provider: 'aws-kms',
-    keyId: 'arn:aws:kms:us-east-1:123456789012:key/guardianx-prod-operator',
-    region: 'us-east-1',
-    env: {},
-  });
+export function generateSafeModuleManifest(params?: Partial<SafeModuleDeploymentManifest>): SafeModuleDeploymentManifest {
+  const avatar = params?.avatar ?? process.env.SAFE_AVATAR_ADDRESS ?? '0x0000000000000000000000000000000000001001';
+  const safeTreasury = params?.safeTreasury ?? process.env.SAFE_TREASURY_ADDRESS ?? '0x000000000000000000000000000000000000CAFE';
+  const owner = params?.owner ?? process.env.SAFE_OWNER_ADDRESS ?? '0x000000000000000000000000000000000000A11C';
+  const initialGuardian = params?.initialGuardian ?? process.env.GUARDIAN_SIGNER_ADDRESS ?? '0x000000000000000000000000000000000000B0B1';
+  const chainId = params?.chainId ?? (Number(process.env.CHAIN_ID) || 1);
 
-  const safeMultisig = new MultisigSafeSignerAdapter({
-    safeAddress: defaultGuardianXConfig.circuitBreaker.safeVaultAddress,
-    chainId: defaultGuardianXConfig.network.chainId,
-    proposerSigner: kmsOperator,
-  });
-
-  const operatorAddress = await kmsOperator.getAddress();
-  const safeAddress = await safeMultisig.getAddress();
-  const protectedTargets = defaultGuardianXConfig.contracts.map((c) => c.address);
+  const create2Salt = deterministicHexDigest(
+    `GuardianXSafeModule:v2.2:${chainId}:${avatar}:${safeTreasury}:${owner}`
+  );
 
   return {
     contractName: 'GuardianXSafeModule',
-    network: defaultGuardianXConfig.network.chain,
-    chainId: defaultGuardianXConfig.network.chainId,
-    avatarAddress: safeAddress,
-    immutableSafeTreasury: safeAddress,
-    guardianOperatorAddress: operatorAddress,
-    protectedTargets,
-    minCooldownSeconds: 60,
-    deterministicDeploymentAddress: '0x6a72d1a98c4e5f3b2a1d0c9b8a7f6e5d4c3b2a10',
-    timestamp: new Date().toISOString(),
+    solidityVersion: '0.8.20',
+    chainId,
+    avatar,
+    safeTreasury,
+    owner,
+    initialGuardian,
+    create2Salt,
+    allowedSelectors: {
+      pause: '0x8456cb59',
+      freezeVault: '0x62a5af3b',
+    },
+    securityControls: [
+      'immutable-safe-treasury',
+      'no-delegatecall',
+      'two-step-ownership-transfer',
+      'guardian-action-cooldown',
+      'atomic-pause-and-sweep',
+      'safe-erc20-staticcall-sweep',
+    ],
+    generatedAt: new Date().toISOString(),
   };
+}
+
+const isDirectExecution = process.argv[1]?.includes('deploySafeModule');
+if (isDirectExecution) {
+  console.log(JSON.stringify(generateSafeModuleManifest(), null, 2));
 }

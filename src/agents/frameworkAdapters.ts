@@ -1,63 +1,65 @@
-import {
-  AgentToolExecutionInput,
-  DeterministicHardCaps,
-  GenericAgentFrameworkTool,
-  SupportedChain,
-} from '../types/index.js';
-import { AgentGuardrailMiddleware } from './guardrailMiddleware.js';
-import { GuardianFirewallBlockedError } from './createGuardianWallet.js';
+import type { AgentPolicy, SupportedChain } from '../types/index.ts';
+import { evaluateAgentTransaction } from './guardrailMiddleware.ts';
+import { GuardianFirewallError } from './createGuardianWallet.ts';
 
-export interface WrapAgentToolOptions {
+export interface GuardableToolInput {
+  to?: string;
+  targetContract?: string;
+  data?: string;
+  valueWei?: string | bigint;
+  slippageBps?: number;
+  naturalLanguageObjective?: string;
+}
+
+export interface GuardableTool<TInput extends GuardableToolInput, TOutput> {
+  name: string;
+  description: string;
+  invoke: (input: TInput) => Promise<TOutput>;
+}
+
+export interface ToolGuardrailOptions {
   agentId: string;
   chain?: SupportedChain;
-  hardCaps: DeterministicHardCaps;
+  policy?: AgentPolicy;
 }
 
 /**
- * Universal AI Agent Tool Guardrail Wrapper for **LangChain**, **Coinbase AgentKit**, and **ElizaOS** actions.
- *
- * Wraps any autonomous agent tool (`{ name, description, invoke }`) so every invocation is
- * verified against `AgentGuardrailMiddleware` (Semantic Intent + Deterministic Hard Caps)
- * before the underlying tool is allowed to execute.
+ * Drop-in guardrail wrapper compatible with LangChain, Coinbase AgentKit, and ElizaOS tool interfaces.
  */
-export function withGuardianToolGuardrails<
-  TInput extends AgentToolExecutionInput,
-  TOutput = unknown,
->(
-  tool: GenericAgentFrameworkTool<TInput, TOutput>,
-  options: WrapAgentToolOptions
-): GenericAgentFrameworkTool<TInput, TOutput> {
-  const middleware = new AgentGuardrailMiddleware(options.hardCaps);
-  const chain = options.chain ?? 'ethereum';
+export function withGuardianToolGuardrails<TInput extends GuardableToolInput, TOutput>(
+  tool: GuardableTool<TInput, TOutput>,
+  options: ToolGuardrailOptions
+): GuardableTool<TInput, TOutput> {
+  const chain: SupportedChain = options.chain ?? 'ethereum';
 
   return {
     name: tool.name,
-    description: `[Protected by GuardianX Firewall] ${tool.description}`,
-    invoke: async (input: TInput): Promise<TOutput> => {
-      const decision = middleware.verifyAgentToolCall({
-        agentId: options.agentId,
-        naturalLanguageObjective: input.intentObjective ?? tool.description,
-        toolName: tool.name,
-        estimatedSlippageBps: input.estimatedSlippageBps,
-        tx: {
-          chain,
-          from: '0xAgentFrameworkExecutor000000000000000001',
-          to: input.to,
-          value: input.value ?? 0n,
-          data: input.data ?? '0x',
-        },
-      });
+    description: `${tool.description} [Protected by GuardianX Firewall]`,
+    async invoke(input: TInput): Promise<TOutput> {
+      const target = input.to || input.targetContract || '0x0000000000000000000000000000000000000000';
+      const valueWei = typeof input.valueWei === 'bigint'
+        ? input.valueWei
+        : input.valueWei
+          ? BigInt(input.valueWei)
+          : 0n;
 
-      if (!decision.allowed) {
-        const reasons: string[] = [];
-        if (
-          !decision.semanticVerification.matched ||
-          decision.semanticVerification.promptInjectionDetected
-        ) {
-          reasons.push(decision.semanticVerification.reason);
-        }
-        reasons.push(...decision.hardCapViolations);
-        throw new GuardianFirewallBlockedError(options.agentId, reasons);
+      const check = evaluateAgentTransaction(
+        {
+          chain,
+          from: `0x0000000000000000000000000000000000000000`,
+          to: target,
+          data: input.data ?? '0x',
+          valueWei,
+          slippageBps: input.slippageBps,
+          naturalLanguageObjective: input.naturalLanguageObjective ?? tool.description,
+        },
+        options.policy
+      );
+
+      if (!check.allowed) {
+        throw new GuardianFirewallError(
+          check.blockedReasons.map((reason) => `[agent:${options.agentId}] ${reason}`)
+        );
       }
 
       return tool.invoke(input);

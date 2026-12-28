@@ -20,5 +20,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "guardianx.config.ts"]
+  "include": ["src"],
+  "exclude": ["src/cli"]
 }

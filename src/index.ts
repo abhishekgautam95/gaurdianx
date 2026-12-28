@@ -1,32 +1,52 @@
-/**
- * GuardianX SDK & Security Engine Entrypoint
- * @module guardianx
- */
-
-export * from './types/index.js';
-export { InvariantEngine, BuiltInInvariants } from './core/invariantEngine.js';
-export { SimulationRunner } from './core/simulationRunner.js';
-export { EvmRpcForkAdapter } from './core/evmRpcForkAdapter.js';
-export { ActiveMitigationEngine } from './core/circuitBreaker.js';
-export { TransactionAnalyzer } from './core/transactionAnalyzer.js';
-export { defineGuardianXConfig, defaultGuardianXConfig } from './core/config.js';
-export { MockAttackEngine, HISTORICAL_ATTACK_SCENARIOS } from './core/mockAttackEngine.js';
-export { AgentGuardrailMiddleware } from './agents/guardrailMiddleware.js';
+export * from './types/index.ts';
+export {
+  defineGuardianXConfig,
+  DEFAULT_TIER2_THRESHOLD,
+  DEFAULT_TIER3_THRESHOLD,
+} from './core/config.ts';
+export { BuiltInInvariants, InvariantEngine } from './core/invariantEngine.ts';
+export { SimulationRunner, generateFoundryPoE } from './core/simulationRunner.ts';
+export { EvmRpcForkAdapter } from './core/evmRpcForkAdapter.ts';
+export {
+  MockAttackEngine,
+  REPLAY_BENCHMARKS,
+  EIP1967_IMPL_SLOT,
+} from './core/mockAttackEngine.ts';
+export { ActiveMitigationEngine } from './core/circuitBreaker.ts';
+export { TransactionAnalyzer } from './core/transactionAnalyzer.ts';
+export {
+  DANGEROUS_SELECTORS,
+  detectPromptInjection,
+  evaluateAgentTransaction,
+  extractSelector,
+  isUnlimitedApprove,
+  isSetApprovalForAllTrue,
+  isUnlimitedPermit,
+  scanMulticallForDangerousSelectors,
+} from './agents/guardrailMiddleware.ts';
 export {
   createGuardianWallet,
-  GuardianFirewallBlockedError,
-} from './agents/createGuardianWallet.js';
-export { withGuardianToolGuardrails } from './agents/frameworkAdapters.js';
-export { IncidentNotifier } from './alerts/incidentNotifier.js';
-export { PrivateRelayClient, EMERGENCY_SELECTORS } from './relays/privateRelay.js';
-export {
-  MultiBuilderBroadcaster,
-  DEFAULT_BUILDER_ENDPOINTS,
-} from './relays/multiBuilderBroadcaster.js';
+  GuardianFirewallError,
+} from './agents/createGuardianWallet.ts';
+export { withGuardianToolGuardrails } from './agents/frameworkAdapters.ts';
 export {
   LocalPrivateKeySigner,
   KmsSignerAdapter,
   MultisigSafeSignerAdapter,
-} from './signers/index.js';
-export { ResilientRpcManager } from './providers/resilientRpcManager.js';
-export { GuardianXCLI } from './cli/index.js';
+  deterministicHexDigest,
+} from './signers/index.ts';
+export type { IKeySigner, SignablePayload, SignedPayload } from './signers/index.ts';
+export { ResilientRpcManager } from './providers/resilientRpcManager.ts';
+export {
+  PrivateRelayBundleBuilder,
+  encodeMitigationAction,
+  SELECTOR_PAUSE,
+  SELECTOR_FREEZE_VAULT,
+  SELECTOR_SWEEP_NATIVE,
+} from './relays/privateRelay.ts';
+export {
+  MultiBuilderBroadcaster,
+  DEFAULT_MEV_BUILDERS,
+  createHttpBundleSubmitter,
+} from './relays/multiBuilderBroadcaster.ts';
+export { IncidentNotifier, formatAlertMessage } from './alerts/incidentNotifier.ts';

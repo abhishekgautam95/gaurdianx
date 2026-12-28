@@ -1,30 +1,29 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "lib": ["ES2023", "DOM"],
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM"],
+    "allowImportingTsExtensions": true,
     "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true,
-    "outDir": "./dist/sdk",
+    "emitDeclarationOnly": true,
+    "outDir": "./dist-sdk/types",
     "rootDir": "./src",
     "strict": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true
+    "noFallthroughCasesInSwitch": true
   },
   "include": [
-    "src/types/**/*.ts",
+    "src/index.ts",
+    "src/types/index.ts",
     "src/core/**/*.ts",
     "src/agents/**/*.ts",
-    "src/alerts/**/*.ts",
-    "src/relays/**/*.ts",
     "src/signers/**/*.ts",
     "src/providers/**/*.ts",
-    "src/cli/**/*.ts",
-    "src/index.ts"
+    "src/relays/**/*.ts",
+    "src/alerts/**/*.ts"
   ]
 }

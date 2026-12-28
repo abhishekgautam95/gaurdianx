@@ -1,141 +1,108 @@
-import {
-  AlertChannelType,
-  IncidentChannelConfig,
-  IncidentDispatchReceipt,
-  TransactionAnalysisResult,
-} from '../types/index.js';
+import type { AlertPayload } from '../types/index.ts';
 
-export type WebhookHttpTransport = (
-  url: string,
-  payload: Record<string, unknown>
-) => Promise<{ status: number }>;
+export type AlertChannel = 'discord' | 'slack' | 'telegram' | 'pagerduty';
 
-/**
- * Multi-Channel Security Incident Notifier (Discord, Slack, Telegram, PagerDuty).
- *
- * Unlike passive monitors that emit generic alerts, GuardianX attaches:
- * - The exact violated invariant IDs & risk score
- * - The local fork balance drain delta
- * - The dispatched Flashbots / Private Relay circuit-breaker bundle hash (`0x...`)
- * - The reproducible Foundry (`.t.sol`) Proof-of-Exploit snippet
- */
+export interface IncidentNotifierConfig {
+  discordWebhookUrl?: string;
+  slackWebhookUrl?: string;
+  telegramBotToken?: string;
+  telegramChatId?: string;
+  pagerDutyRoutingKey?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface AlertDispatchResult {
+  channel: AlertChannel;
+  delivered: boolean;
+  dryRun: boolean;
+  error?: string;
+}
+
+export function formatAlertMessage(alert: AlertPayload): string {
+  const header = `[GuardianX Tier-${alert.riskTier} | ${alert.severity.toUpperCase()}] ${alert.title}`;
+  const details = [
+    `Chain: ${alert.chain} | Score: ${alert.riskScore}/100`,
+    `Target: ${alert.targetContract}`,
+    alert.bundleHash ? `Rescue Bundle: ${alert.bundleHash}` : null,
+    `Summary: ${alert.summary}`,
+    alert.flags.length > 0 ? `Flags:\n${alert.flags.map((f) => `- ${f}`).join('\n')}` : null,
+  ].filter(Boolean);
+
+  return `${header}\n${details.join('\n')}`;
+}
+
 export class IncidentNotifier {
-  private readonly channels: IncidentChannelConfig[];
-  private readonly transport: WebhookHttpTransport;
+  private readonly config: IncidentNotifierConfig;
+  private readonly fetchImpl: typeof fetch;
 
-  constructor(channels: IncidentChannelConfig[], customTransport?: WebhookHttpTransport) {
-    this.channels = channels;
-    this.transport = customTransport ?? this.defaultSimulatedTransport.bind(this);
+  constructor(config: IncidentNotifierConfig = {}) {
+    this.config = config;
+    this.fetchImpl = config.fetchImpl ?? fetch;
   }
 
-  /**
-   * Formats and dispatches a structured incident report across all configured channels.
-   */
-  public async notifyIncident(
-    analysis: TransactionAnalysisResult
-  ): Promise<IncidentDispatchReceipt[]> {
-    const receipts: IncidentDispatchReceipt[] = [];
-    const formattedTitle = `[GuardianX Tier-${analysis.riskTier} ${analysis.verdict}] ${analysis.chain.toUpperCase()} Tx ${analysis.txHash.slice(0, 12)}...`;
-    const includedFoundryPoE = Boolean(analysis.proofOfExploit?.reproducibleFoundryTestSolidity);
+  async notifyAll(alert: AlertPayload): Promise<AlertDispatchResult[]> {
+    const text = formatAlertMessage(alert);
+    const results: AlertDispatchResult[] = [];
 
-    for (const channelCfg of this.channels) {
-      const payload = this.buildChannelPayload(channelCfg.channel, analysis, formattedTitle, channelCfg);
-      const res = await this.transport(channelCfg.webhookUrl, payload);
+    const dispatch = async (
+      channel: AlertChannel,
+      url: string | undefined,
+      body: Record<string, unknown>
+    ) => {
+      if (!url) {
+        results.push({ channel, delivered: false, dryRun: true });
+        return;
+      }
+      try {
+        const res = await this.fetchImpl(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        results.push({
+          channel,
+          delivered: res.ok,
+          dryRun: false,
+          error: res.ok ? undefined : `HTTP ${res.status}`,
+        });
+      } catch (err) {
+        results.push({
+          channel,
+          delivered: false,
+          dryRun: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    };
 
-      receipts.push({
-        channel: channelCfg.channel,
-        delivered: res.status >= 200 && res.status < 300,
-        statusCode: res.status,
-        formattedTitle,
-        includedFoundryPoE,
-        timestamp: new Date().toISOString(),
+    await dispatch('discord', this.config.discordWebhookUrl, { content: text });
+    await dispatch('slack', this.config.slackWebhookUrl, { text });
+
+    if (this.config.telegramBotToken && this.config.telegramChatId) {
+      await dispatch(
+        'telegram',
+        `https://api.telegram.org/bot${this.config.telegramBotToken}/sendMessage`,
+        { chat_id: this.config.telegramChatId, text }
+      );
+    } else {
+      results.push({ channel: 'telegram', delivered: false, dryRun: true });
+    }
+
+    if (this.config.pagerDutyRoutingKey) {
+      await dispatch('pagerduty', 'https://events.pagerduty.com/v2/enqueue', {
+        routing_key: this.config.pagerDutyRoutingKey,
+        event_action: 'trigger',
+        payload: {
+          summary: alert.title,
+          severity: alert.severity === 'critical' ? 'critical' : 'warning',
+          source: 'guardianx',
+          custom_details: alert,
+        },
       });
+    } else {
+      results.push({ channel: 'pagerduty', delivered: false, dryRun: true });
     }
 
-    return receipts;
-  }
-
-  public buildChannelPayload(
-    channel: AlertChannelType,
-    analysis: TransactionAnalysisResult,
-    title: string,
-    cfg: IncidentChannelConfig
-  ): Record<string, unknown> {
-    const bundleHash = analysis.mitigationReceipt?.bundleResponse?.bundleHash ?? 'None';
-    const actionsTaken = analysis.mitigationReceipt?.actionsTaken.join(', ') || 'None';
-    const poeSnippet = analysis.proofOfExploit?.reproducibleFoundryTestSolidity
-      ? analysis.proofOfExploit.reproducibleFoundryTestSolidity.slice(0, 420) + '\n// ...'
-      : 'No PoE generated';
-
-    switch (channel) {
-      case 'discord':
-        return {
-          username: 'GuardianX Circuit Breaker',
-          embeds: [
-            {
-              title,
-              description: analysis.explanation,
-              color: analysis.riskScore >= 75 ? 0xff0000 : 0xf59e0b,
-              fields: [
-                { name: 'Risk Score', value: `${analysis.riskScore}/100 (Tier ${analysis.riskTier})`, inline: true },
-                { name: 'Active Mitigation', value: actionsTaken, inline: true },
-                { name: 'Flashbots Bundle', value: `\`${bundleHash}\``, inline: false },
-                { name: 'Foundry Proof-of-Exploit (.t.sol)', value: `\`\`\`solidity\n${poeSnippet}\n\`\`\`` },
-              ],
-            },
-          ],
-        };
-
-      case 'slack':
-        return {
-          text: title,
-          blocks: [
-            {
-              type: 'header',
-              text: { type: 'plain_text', text: title },
-            },
-            {
-              type: 'section',
-              text: {
-                type: 'mrkdwn',
-                text: `*Explanation:* ${analysis.explanation}\n*Mitigation Actions:* \`${actionsTaken}\`\n*Flashbots Bundle:* \`${bundleHash}\``,
-              },
-            },
-          ],
-        };
-
-      case 'telegram':
-        return {
-          chat_id: cfg.chatId ?? '-100123456789',
-          parse_mode: 'Markdown',
-          text: `*${title}*\n\n${analysis.explanation}\n\n*Bundle:* \`${bundleHash}\`\n*Actions:* \`${actionsTaken}\``,
-        };
-
-      case 'pagerduty':
-      default:
-        return {
-          routing_key: cfg.routingKey ?? 'guardianx-pagerduty-routing-key',
-          event_action: 'trigger',
-          payload: {
-            summary: title,
-            severity: analysis.riskScore >= 75 ? 'critical' : 'warning',
-            source: `guardianx:${analysis.chain}`,
-            custom_details: {
-              riskScore: analysis.riskScore,
-              riskTier: analysis.riskTier,
-              bundleHash,
-              actionsTaken,
-              foundryTestFile: analysis.proofOfExploit?.foundryTestFileName,
-            },
-          },
-        };
-    }
-  }
-
-  private async defaultSimulatedTransport(url: string): Promise<{ status: number }> {
-    if (url.includes('fail') || url.includes('offline')) {
-      return { status: 503 };
-    }
-    return { status: 200 };
+    return results;
   }
 }

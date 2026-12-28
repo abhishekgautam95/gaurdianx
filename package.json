@@ -1,59 +1,38 @@
 {
   "name": "guardianx",
-  "version": "2.1.0",
-  "description": "Autonomous Web3 Circuit Breaker, Local Fork Proof-of-Exploit Engine, and AI Agent Runtime Firewall",
+  "private": true,
+  "version": "2.2.0",
   "type": "module",
-  "main": "./dist/sdk/index.js",
-  "module": "./dist/sdk/index.js",
-  "types": "./dist/sdk/index.d.ts",
+  "main": "./dist-sdk/index.js",
+  "module": "./dist-sdk/index.js",
+  "types": "./dist-sdk/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/sdk/index.d.ts",
-      "import": "./dist/sdk/index.js",
-      "default": "./dist/sdk/index.js"
+      "types": "./dist-sdk/types/index.d.ts",
+      "import": "./dist-sdk/index.js"
     }
   },
   "bin": {
-    "guardianx": "./dist/sdk/cli/index.js"
+    "guardianx": "./dist-sdk/cli.js"
   },
   "files": [
-    "dist/sdk",
+    "dist-sdk",
     "contracts",
-    "guardianx.config.ts",
-    "action.yml",
+    "LICENSE",
     "README.md"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/abhishekgautam95/gaurdianx.git"
-  },
-  "keywords": [
-    "web3-security",
-    "circuit-breaker",
-    "flashbots",
-    "ai-agent-guardrails",
-    "foundry",
-    "safe-module"
-  ],
-  "license": "MIT",
   "scripts": {
     "dev": "vite",
-    "build:sdk": "tsc -p tsconfig.sdk.json",
-    "build:ui": "vite build",
-    "build": "npm run build:sdk && npm run build:ui",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "build:sdk": "tsc -p tsconfig.sdk.json && esbuild src/index.ts --bundle --format=esm --platform=neutral --outfile=dist-sdk/index.js && esbuild src/cli/index.ts --bundle --format=esm --platform=node --banner:js=\"#!/usr/bin/env node\" --outfile=dist-sdk/cli.js",
+    "build": "npm run typecheck && npm run build:sdk && vite build",
     "lint": "eslint .",
-    "typecheck": "tsc -b && tsc -p tsconfig.sdk.json --noEmit",
-    "test": "npm run build:sdk && node --experimental-strip-types --test tests/**/*.test.ts",
-    "guardianx": "npm run build:sdk && node dist/sdk/cli/index.js",
+    "test": "node --experimental-strip-types --test tests/guardianx.test.ts",
+    "guardianx": "node --experimental-strip-types src/cli/index.ts",
+    "deploy:safe-module": "node --experimental-strip-types scripts/deploySafeModule.ts",
     "preview": "vite preview"
   },
   "dependencies": {
-    "cors": "^2.8.5",
-    "dotenv": "^17.2.2",
-    "express": "^5.1.0",
     "framer-motion": "^12.23.16",
     "lucide-react": "^0.344.0",
     "react": "^18.3.1",

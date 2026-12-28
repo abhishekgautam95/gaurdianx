@@ -1,260 +1,208 @@
-import {
-  ChainStateSnapshot,
-  EmergencyCallbackContext,
-  GuardianXConfig,
-  RiskFlag,
-  RiskTier,
-  TransactionAnalysisResult,
-  TransactionPayload,
-} from '../types/index.js';
-import { InvariantEngine } from './invariantEngine.js';
-import { SimulationRunner } from './simulationRunner.js';
-import { ActiveMitigationEngine } from './circuitBreaker.js';
-import { PrivateRelayClient } from '../relays/privateRelay.js';
+import type {
+  AgentPolicy,
+  AnalysisFlag,
+  AnalysisReport,
+  InvariantRule,
+  ReplayScenarioId,
+  SimulationResult,
+  TransactionCandidate,
+} from '../types/index.ts';
+import { evaluateAgentTransaction } from '../agents/guardrailMiddleware.ts';
+import { ActiveMitigationEngine } from './circuitBreaker.ts';
+import { EvmRpcForkAdapter } from './evmRpcForkAdapter.ts';
+import { MockAttackEngine } from './mockAttackEngine.ts';
+import { SimulationRunner, generateFoundryPoE } from './simulationRunner.ts';
 
-/**
- * Core Transaction Analyzer & Orchestration Pipeline.
- *
- * Combines static calldata inspection, state-invariant verification,
- * Proof-of-Exploit (PoE) fork simulation, and automated Private Relay circuit breaking.
- */
+export interface TransactionAnalyzerOptions {
+  mitigationEngine?: ActiveMitigationEngine;
+  forkAdapter?: EvmRpcForkAdapter;
+  invariants?: InvariantRule[];
+}
+
 export class TransactionAnalyzer {
-  private readonly invariantEngine: InvariantEngine;
-  private readonly simulationRunner: SimulationRunner;
   private readonly mitigationEngine: ActiveMitigationEngine;
+  private readonly forkAdapter?: EvmRpcForkAdapter;
+  private readonly invariants: InvariantRule[];
+  private readonly mockAttackEngine = new MockAttackEngine();
 
-  constructor(config: GuardianXConfig) {
-    this.invariantEngine = new InvariantEngine(config.invariants);
-    this.simulationRunner = new SimulationRunner(
-      {
-        rpcUrl: config.network.rpcUrl,
-        forkBlockNumber: 20500000,
-        chainId: config.network.chainId,
-      },
-      config.invariants
-    );
-    const relayClient = new PrivateRelayClient({
-      relayName: config.network.relayProvider ?? 'flashbots',
-      relayUrl: config.network.privateRelayUrl ?? 'https://relay.flashbots.net',
-      defaultPriorityFeeGwei: config.circuitBreaker.maxPriorityFeeGwei,
-    });
-    this.mitigationEngine = new ActiveMitigationEngine(
-      relayClient,
-      config.circuitBreaker,
-      config.callbacks
-    );
+  constructor(options?: ActiveMitigationEngine | TransactionAnalyzerOptions) {
+    if (options instanceof ActiveMitigationEngine) {
+      this.mitigationEngine = options;
+      this.invariants = [];
+    } else {
+      this.mitigationEngine = options?.mitigationEngine ?? new ActiveMitigationEngine();
+      this.forkAdapter = options?.forkAdapter;
+      this.invariants = options?.invariants ?? [];
+    }
   }
 
-  /**
-   * Executes full end-to-end security analysis on a candidate transaction.
-   */
-  public async analyze(
-    tx: TransactionPayload,
-    customPreState?: ChainStateSnapshot
-  ): Promise<TransactionAnalysisResult> {
-    const flags: RiskFlag[] = this.inspectStaticCalldata(tx);
-
-    // Run local fork simulation & Proof-of-Exploit verification
-    const poeReport = await this.simulationRunner.simulateAndProveExploit(tx, customPreState);
-
-    // Evaluate invariants on the simulated state
-    const preState = customPreState ?? {
-      blockNumber: poeReport.forkBlockNumber,
-      timestamp: Math.floor(Date.now() / 1000),
-      balances: {
-        [tx.to.toLowerCase()]: poeReport.balanceDeltas[0]?.preBalance ?? 1000n * 10n ** 18n,
-        [tx.from.toLowerCase()]: poeReport.balanceDeltas[1]?.preBalance ?? 10n * 10n ** 18n,
-      },
-      tokenBalances: {},
-      storageSlots: {},
-      contractVerified: { [tx.to.toLowerCase()]: true },
-      protocolLiquidity: {
-        [tx.to.toLowerCase()]: poeReport.balanceDeltas[0]?.preBalance ?? 1000n * 10n ** 18n,
-      },
-      pausedContracts: { [tx.to.toLowerCase()]: false },
-    };
-
-    const postState: ChainStateSnapshot = {
-      ...preState,
-      blockNumber: preState.blockNumber + 1,
-      balances: {
-        [tx.to.toLowerCase()]: poeReport.balanceDeltas[0]?.postBalance ?? preState.balances[tx.to.toLowerCase()],
-        [tx.from.toLowerCase()]: poeReport.balanceDeltas[1]?.postBalance ?? preState.balances[tx.from.toLowerCase()],
-      },
-      protocolLiquidity: {
-        [tx.to.toLowerCase()]: poeReport.balanceDeltas[0]?.postBalance ?? preState.balances[tx.to.toLowerCase()],
-      },
-    };
-
-    const invariantViolations = await this.invariantEngine.evaluateAll({
-      tx,
-      preState,
-      postState,
-    });
-
-    for (const violation of invariantViolations) {
-      flags.push({
-        type: 'invariant_violation',
-        severity: violation.severity,
-        message: violation.description,
-        ruleId: violation.ruleId,
-      });
+  async analyze(
+    tx: TransactionCandidate,
+    options?: {
+      policy?: AgentPolicy;
+      simulation?: SimulationResult;
+      blockTag?: string | number;
     }
+  ): Promise<AnalysisReport> {
+    const flags: AnalysisFlag[] = [];
+    const agentFirewall = evaluateAgentTransaction(tx, options?.policy);
 
-    const riskScore = this.computeRiskScore(flags, poeReport.exploitConfirmed);
-    const riskTier = this.determineRiskTier(riskScore, poeReport.exploitConfirmed);
-    const verdict = this.determineVerdict(riskScore);
-
-    const analysisResult: TransactionAnalysisResult = {
-      riskScore,
-      verdict,
-      riskTier,
-      explanation: this.buildExplanation(tx, riskScore, flags, poeReport.exploitConfirmed),
-      flags,
-      invariantViolations,
-      chain: tx.chain,
-      txHash: tx.txHash ?? '0x_unsigned_candidate_payload',
-      timestamp: new Date().toISOString(),
-      proofOfExploit: poeReport.exploitConfirmed ? poeReport : undefined,
-    };
-
-    // Trigger Autonomous Circuit Breaker if risk score warrants mitigation or PoE confirmed
-    if (riskScore >= 40 || poeReport.exploitConfirmed) {
-      const primaryViolation = invariantViolations[0] ?? {
-        ruleId: 'static:high-risk-payload',
-        description: 'High risk payload signature detected',
-        severity: riskScore >= 75 ? 'critical' : 'high',
-        recommendedTier: riskTier,
-      };
-
-      const callbackCtx: EmergencyCallbackContext = {
-        violation: primaryViolation,
-        analysis: analysisResult,
-        proofOfExploit: analysisResult.proofOfExploit,
-      };
-
-      analysisResult.mitigationReceipt = await this.mitigationEngine.executeMitigation(
-        riskTier,
-        tx.to,
-        poeReport.forkBlockNumber + 1,
-        callbackCtx
-      );
-    }
-
-    return analysisResult;
-  }
-
-  private inspectStaticCalldata(tx: TransactionPayload): RiskFlag[] {
-    const flags: RiskFlag[] = [];
-    const data = tx.data.toLowerCase();
-    const selector = data.slice(0, 10);
-
-    // Check for unlimited ERC-20 approval (approve(address, uint256.max))
-    if (
-      selector === '0x095ea7b3' &&
-      data.includes('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff')
-    ) {
+    if (agentFirewall.detectedPromptInjection) {
       flags.push({
-        type: 'unlimited_approval',
+        code: 'prompt_injection',
         severity: 'critical',
-        message: 'Unlimited ERC-20 token approval (uint256.max) detected',
+        points: 45,
+        message: 'Prompt injection / semantic intent mismatch blocked by Agent Firewall',
       });
     }
 
-    // Check for proxy upgrade selectors (upgradeTo / upgradeToAndCall)
-    if (selector === '0x3659cfe6' || selector === '0x4f1ef286') {
+    if (agentFirewall.dangerousSelector) {
       flags.push({
-        type: 'proxy_upgrade',
+        code: 'dangerous_selector',
         severity: 'critical',
-        message: 'Unscheduled proxy implementation upgrade call detected',
+        points: 40,
+        message: `Dangerous selector detected: ${agentFirewall.dangerousSelector}`,
       });
     }
 
-    // Check for emergency drain / flash exploit selectors
-    if (
-      selector === '0x441a3e70' ||
-      selector === '0x853828b6' ||
-      data.includes('deadbeef') ||
-      data.includes('f00dbabe')
-    ) {
+    for (const violation of agentFirewall.policyViolations) {
       flags.push({
-        type: 'exploit_signature',
-        severity: 'critical',
-        message: 'Known flash-loan / vault drain exploit signature detected in calldata',
-      });
-    }
-
-    // Check for unusually large raw calldata payload (complex multicall / flashloan callback)
-    if (data.length > 512) {
-      flags.push({
-        type: 'complex_calldata',
-        severity: 'medium',
-        message: 'Abnormally large nested calldata payload (>256 bytes)',
-      });
-    }
-
-    // Check for large native value transfer (> 100 native tokens)
-    if (tx.value >= 100n * 10n ** 18n) {
-      flags.push({
-        type: 'large_value_transfer',
+        code: 'policy_violation',
         severity: 'high',
-        message: `High-value native transfer detected (${(tx.value / 10n ** 18n).toString()} native tokens)`,
+        points: 25,
+        message: violation,
       });
     }
 
-    return flags;
+    let simulation: SimulationResult;
+    if (options?.simulation) {
+      simulation = options.simulation;
+    } else if (this.forkAdapter && tx.chain !== 'solana') {
+      try {
+        const { preState, postState } = await this.forkAdapter.traceTransactionDiff(
+          tx,
+          options?.blockTag ?? 'latest'
+        );
+        const runner = new SimulationRunner(this.invariants);
+        simulation = runner.simulateWithStates(tx, preState, postState, 'rpc-fork');
+      } catch (err) {
+        flags.push({
+          code: 'rpc_trace_unavailable',
+          severity: 'low',
+          points: 0,
+          message: `Live RPC trace unavailable (${err instanceof Error ? err.message : String(err)}); fell back to static/firewall checks.`,
+        });
+        simulation = {
+          success: false,
+          chain: tx.chain,
+          blockNumber: 0,
+          preState: { blockNumber: 0, timestamp: Date.now(), accounts: {} },
+          postState: { blockNumber: 0, timestamp: Date.now(), accounts: {} },
+          violations: [],
+          proofOfExploit: null,
+          gasUsedEstimate: 0,
+          mode: 'offline-simulation',
+          durationMs: 0.4,
+        };
+      }
+    } else {
+      simulation = {
+        success: true,
+        chain: tx.chain,
+        blockNumber: 0,
+        preState: { blockNumber: 0, timestamp: Date.now(), accounts: {} },
+        postState: { blockNumber: 0, timestamp: Date.now(), accounts: {} },
+        violations: [],
+        proofOfExploit: null,
+        gasUsedEstimate: 120_000,
+        mode: 'offline-simulation',
+        durationMs: 0.4,
+      };
+    }
+
+    for (const invViolation of simulation.violations) {
+      flags.push({
+        code: `invariant_${invViolation.invariantId}`,
+        severity: invViolation.severity,
+        points: invViolation.severity === 'critical' ? 60 : 35,
+        message: `Invariant '${invViolation.invariantId}' violated in ephemeral ${tx.chain} fork: ${invViolation.details}`,
+      });
+    }
+
+    // Generate PoE even for critical selector/injection threats when no fork diff was supplied
+    const hasConfirmedPoE = simulation.violations.length > 0;
+    const proofOfExploit = simulation.proofOfExploit
+      ?? (flags.some((f) => f.severity === 'critical')
+        ? generateFoundryPoE(
+            tx,
+            [
+              {
+                invariantId: 'agent-runtime-policy-violation',
+                description: 'Critical selector or prompt injection intercepted prior to signing',
+                target: tx.to,
+                severity: 'critical',
+                details: flags.map((f) => f.message).join('; '),
+              },
+            ],
+            simulation.blockNumber || 21_000_000
+          )
+        : null);
+
+    const rawScore = flags.reduce((sum, f) => sum + f.points, 0);
+    const baseScore = Math.max(0, Math.min(100, rawScore));
+    const riskScore = hasConfirmedPoE
+      ? Math.max(baseScore, this.mitigationEngine.getTier3Threshold())
+      : baseScore;
+
+    const mitigation = await this.mitigationEngine.execute({
+      tx,
+      riskScore,
+      hasConfirmedPoE,
+      flags: flags.map((f) => `[${f.severity.toUpperCase()}] ${f.message}`),
+      blockNumber: simulation.blockNumber,
+    });
+
+    const verdict = mitigation.riskTier === 3
+      ? 'Critical Threat (Tier-3 Active Mitigation)'
+      : mitigation.riskTier === 2
+        ? 'Elevated Risk (Tier-2 Throttling)'
+        : 'Low Risk (Tier-1 Verified)';
+
+    const explanation = flags.length === 0
+      ? `No invariant violations, dangerous selectors, or prompt-injection indicators were detected for this ${tx.chain} transaction.`
+      : `Detected ${flags.length} risk indicator${flags.length === 1 ? '' : 's'} resulting in a score of ${riskScore}/100 (Tier-${mitigation.riskTier}). ${mitigation.reason}`;
+
+    return {
+      riskScore,
+      riskTier: mitigation.riskTier,
+      verdict,
+      chain: tx.chain,
+      txHash: tx.txHash ?? null,
+      targetContract: tx.to,
+      flags,
+      explanation,
+      simulation: {
+        violatedInvariants: simulation.violations,
+        proofOfExploit,
+        mode: simulation.mode,
+        durationMs: simulation.durationMs,
+      },
+      agentFirewall,
+      mitigation,
+      mode: simulation.mode === 'rpc-fork' ? 'live' : 'demo',
+      timestamp: new Date().toISOString(),
+    };
   }
 
-  private computeRiskScore(flags: RiskFlag[], exploitConfirmed: boolean): number {
-    if (exploitConfirmed) {
-      return 98;
-    }
+  async replayExploit(scenarioId: ReplayScenarioId): Promise<AnalysisReport> {
+    const replay = this.mockAttackEngine.replayScenario(scenarioId);
+    const report = await this.analyze(replay.transaction, {
+      simulation: replay.simulation,
+    });
 
-    let score = 5;
-    for (const flag of flags) {
-      if (flag.severity === 'critical') score += 45;
-      else if (flag.severity === 'high') score += 25;
-      else if (flag.severity === 'medium') score += 15;
-      else score += 5;
-    }
-
-    return Math.min(score, 100);
-  }
-
-  private determineRiskTier(score: number, exploitConfirmed: boolean): RiskTier {
-    if (exploitConfirmed || score >= 75) {
-      return RiskTier.LEVEL_3_CIRCUIT_BREAKER;
-    }
-    if (score >= 40) {
-      return RiskTier.LEVEL_2_THROTTLE;
-    }
-    return RiskTier.LEVEL_1_SOFT_ALERT;
-  }
-
-  private determineVerdict(
-    score: number
-  ): 'Safe' | 'Medium Risk' | 'High Risk' | 'Critical Threat' {
-    if (score < 30) return 'Safe';
-    if (score < 65) return 'Medium Risk';
-    if (score < 85) return 'High Risk';
-    return 'Critical Threat';
-  }
-
-  private buildExplanation(
-    tx: TransactionPayload,
-    score: number,
-    flags: RiskFlag[],
-    exploitConfirmed: boolean
-  ): string {
-    if (exploitConfirmed) {
-      return `CRITICAL PROOF-OF-EXPLOIT CONFIRMED on ${tx.chain}: Ephemeral fork simulation proved that transaction from ${tx.from} drains funds from ${tx.to} and violates protocol state invariants. Tier-3 Autonomous Circuit Breaker triggered via Private Relay.`;
-    }
-    if (score >= 75) {
-      return `High-severity security threat detected on ${tx.chain} targeting ${tx.to}. Identified ${flags.length} risk indicators (${flags.map((f) => f.type).join(', ')}). Immediate mitigation recommended.`;
-    }
-    if (score >= 30) {
-      return `Moderate risk profile detected on ${tx.chain}. ${flags.length} heuristic warning(s) flagged. Parameter throttling or manual verification advised.`;
-    }
-    return `Transaction on ${tx.chain} passed all static calldata inspections and state invariant checks with zero violations.`;
+    return {
+      ...report,
+      benchmark: replay.benchmark,
+    };
   }
 }

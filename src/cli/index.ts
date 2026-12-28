@@ -1,227 +1,206 @@
-#!/usr/bin/env node
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { defaultGuardianXConfig } from '../core/config.js';
-import { TransactionAnalyzer } from '../core/transactionAnalyzer.js';
-import { TransactionPayload } from '../types/index.js';
+import { TransactionAnalyzer } from '../core/transactionAnalyzer.ts';
+import { MockAttackEngine } from '../core/mockAttackEngine.ts';
+import { EvmRpcForkAdapter } from '../core/evmRpcForkAdapter.ts';
+import { BuiltInInvariants } from '../core/invariantEngine.ts';
+import { ResilientRpcManager } from '../providers/resilientRpcManager.ts';
+import type { ReplayScenarioId, SupportedChain } from '../types/index.ts';
 
-export interface CLIExecutionResult {
-  exitCode: number;
-  stdout: string;
-  generatedFiles?: string[];
+function printUsage(): void {
+  console.log(`GuardianX v2.2 CLI
+
+Usage:
+  guardianx init                     Print starter guardianx.config.ts template
+  guardianx simulate [options]       Replay exploit scenarios and output PoE summary
+    --scenario <id>                  euler-2023 | curve-2023 | eip1967-hijack-2024
+    --target <address>               Optional target contract label
+  guardianx listen [options]         Monitor blocks/transactions via ResilientRpcManager
+    --rpc <url>                      Primary RPC URL (defaults to ETH_RPC_URL)
+    --fallback-rpc <url>             Optional comma-separated fallback RPC URLs
+    --chain <name>                   ethereum | arbitrum | base | optimism | avalanche | polygon
+    --target <address>               Protected contract address (max 15% drain invariant)
+    --interval-ms <ms>               Poll interval in ms (default: 4000)
+    --max-cycles <n>                 Stop after n polling cycles (useful for CI/smoke tests)
+`);
 }
 
-const STARTER_CONFIG_TEMPLATE = `import { defineGuardianXConfig, BuiltInInvariants } from './src/index';
+function getArg(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
+}
+
+interface RpcBlockTx {
+  hash?: string;
+  from?: string;
+  to?: string | null;
+  input?: string;
+  value?: string;
+}
+
+interface RpcBlock {
+  number?: string;
+  transactions?: Array<RpcBlockTx | string>;
+}
+
+async function runListener(args: string[]): Promise<void> {
+  const primaryRpc = getArg(args, '--rpc') ?? process.env.ETH_RPC_URL;
+  if (!primaryRpc) {
+    console.error('Missing RPC endpoint. Pass --rpc <url> or set ETH_RPC_URL.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const fallbackArg = getArg(args, '--fallback-rpc') ?? process.env.ETH_FALLBACK_RPC_URLS ?? '';
+  const urls = [
+    primaryRpc,
+    ...fallbackArg.split(',').map((u) => u.trim()).filter(Boolean),
+  ];
+
+  const chain = (getArg(args, '--chain') ?? 'ethereum') as SupportedChain;
+  const target = getArg(args, '--target');
+  const intervalMs = Math.max(500, Number(getArg(args, '--interval-ms')) || 4000);
+  const maxCyclesRaw = getArg(args, '--max-cycles');
+  const maxCycles = maxCyclesRaw ? Math.max(1, Number(maxCyclesRaw)) : Infinity;
+
+  const rpcManager = new ResilientRpcManager({ urls });
+  const forkAdapter = new EvmRpcForkAdapter({ rpcUrl: primaryRpc });
+  const invariants = target ? [BuiltInInvariants.maxBalanceDrainPercentage(target, 15)] : [];
+  const analyzer = new TransactionAnalyzer({ forkAdapter, invariants });
+
+  let running = true;
+  let lastSeenBlock = '';
+  let cycles = 0;
+
+  const stop = () => {
+    running = false;
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+
+  console.log(`GuardianX listener started on ${chain} (${urls.length} RPC endpoint${urls.length === 1 ? '' : 's'}).`);
+
+  while (running && cycles < maxCycles) {
+    cycles += 1;
+    try {
+      const { result: block } = await rpcManager.request<RpcBlock | null>('eth_getBlockByNumber', ['latest', true]);
+      if (block?.number && block.number !== lastSeenBlock) {
+        lastSeenBlock = block.number;
+        const txs = Array.isArray(block.transactions) ? block.transactions : [];
+        const relevant = txs.filter((tx): tx is RpcBlockTx => (
+          typeof tx === 'object'
+          && tx !== null
+          && Boolean(tx.to)
+          && (!target || tx.to?.toLowerCase() === target.toLowerCase())
+        ));
+
+        for (const tx of relevant) {
+          if (tx.hash) {
+            rpcManager.enqueueMempoolTx(tx.hash);
+          }
+          const report = await analyzer.analyze({
+            chain,
+            txHash: tx.hash,
+            from: tx.from ?? '0x0000000000000000000000000000000000000000',
+            to: tx.to ?? '0x0000000000000000000000000000000000000000',
+            data: tx.input ?? '0x',
+            valueWei: tx.value ? BigInt(tx.value) : 0n,
+          }, { blockTag: block.number });
+
+          if (report.riskTier >= 2) {
+            console.log(JSON.stringify({
+              block: block.number,
+              txHash: tx.hash,
+              riskScore: report.riskScore,
+              riskTier: report.riskTier,
+              verdict: report.verdict,
+              bundleHash: report.mitigation.bundleHash,
+            }));
+          }
+        }
+      }
+    } catch (err) {
+      console.error(`Cycle ${cycles} RPC error:`, err instanceof Error ? err.message : String(err));
+    }
+
+    if (running && cycles < maxCycles) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+
+  const stats = rpcManager.getBufferStats();
+  console.log(`GuardianX listener stopped after ${cycles} cycle(s) (queued=${stats.queued}, dropped=${stats.dropped}).`);
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const command = args[0];
+
+  if (!command || command === '--help' || command === '-h') {
+    printUsage();
+    return;
+  }
+
+  if (command === 'init') {
+    console.log(`// guardianx.config.ts
+import { defineGuardianXConfig, BuiltInInvariants } from './src/index.ts';
 
 export default defineGuardianXConfig({
-  projectName: 'My-Protected-Protocol',
   network: {
     chain: 'ethereum',
-    rpcUrl: process.env.ETH_RPC_URL ?? 'https://eth-mainnet.g.alchemy.com/v2/demo',
-    chainId: 1,
+    rpcUrl: process.env.ETH_RPC_URL ?? 'https://eth.llamarpc.com',
     privateRelayUrl: 'https://relay.flashbots.net',
-    relayProvider: 'flashbots',
   },
   contracts: [
     {
-      name: 'CoreTreasuryVault',
+      name: 'CoreLiquidityVault',
       address: '0x1111111111111111111111111111111111111111',
-      chain: 'ethereum',
-      safeTreasuryAddress: '0x9999999999999999999999999999999999999999',
+      maxDrainPercentPerBlock: 15,
     },
   ],
   invariants: [
-    BuiltInInvariants.maxBalanceDrainPercentage(
-      '0x1111111111111111111111111111111111111111',
-      15,
-      'critical'
-    ),
+    BuiltInInvariants.maxBalanceDrainPercentage('0x1111111111111111111111111111111111111111', 15),
   ],
-  agentGuardrails: {
-    maxSlippageBps: 100,
-    maxGasBurnWei: 50000000000000000n,
-    maxTransferValueWei: 10000000000000000000n,
-    allowedContractWhitelist: ['0x1111111111111111111111111111111111111111'],
-  },
-  circuitBreaker: {
-    enabled: true,
-    autoPauseOnTier3: true,
-    autoSweepOnTier3: true,
-    safeVaultAddress: '0x9999999999999999999999999999999999999999',
-    maxPriorityFeeGwei: 75,
-  },
+});`);
+    return;
+  }
+
+  if (command === 'simulate') {
+    const scenario = (getArg(args, '--scenario') ?? 'euler-2023') as ReplayScenarioId;
+    const analyzer = new TransactionAnalyzer();
+    const mockEngine = new MockAttackEngine();
+
+    const validIds = mockEngine.listBenchmarks().map((b) => b.id);
+    if (!validIds.includes(scenario)) {
+      console.error(`Unknown scenario "${scenario}". Valid options: ${validIds.join(', ')}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const report = await analyzer.replayExploit(scenario);
+    console.log(JSON.stringify({
+      scenario,
+      verdict: report.verdict,
+      riskScore: report.riskScore,
+      riskTier: report.riskTier,
+      targetContract: getArg(args, '--target') ?? report.targetContract,
+      violatedInvariants: report.simulation.violatedInvariants.map((v) => v.invariantId),
+      poeFileName: report.simulation.proofOfExploit?.fileName ?? null,
+      bundleHash: report.mitigation.bundleHash,
+      builders: report.mitigation.relayTelemetry.map((r) => `${r.builder}:${r.status}`),
+    }, null, 2));
+    return;
+  }
+
+  if (command === 'listen') {
+    await runListener(args);
+    return;
+  }
+
+  console.error(`Unknown command: ${command}`);
+  printUsage();
+  process.exitCode = 1;
+}
+
+main().catch((err) => {
+  console.error('GuardianX CLI error:', err);
+  process.exitCode = 1;
 });
-`;
-
-/**
- * Phase 5: GuardianX Declarative CLI Suite (`init`, `simulate`, `listen`).
- */
-export class GuardianXCLI {
-  /**
-   * Executes a CLI command (`init`, `simulate`, `listen`, `help`) and returns structured output.
-   */
-  public async run(args: string[], cwd: string = process.cwd()): Promise<CLIExecutionResult> {
-    const [command = 'help', ...restArgs] = args;
-
-    switch (command) {
-      case 'init':
-        return this.handleInit(cwd, restArgs.includes('--force'));
-      case 'simulate':
-        return this.handleSimulate(restArgs);
-      case 'listen':
-        return this.handleListen(restArgs);
-      case 'help':
-      case '--help':
-      case '-h':
-      default:
-        return {
-          exitCode: 0,
-          stdout: this.getHelpBanner(),
-        };
-    }
-  }
-
-  /**
-   * `guardianx init`: Scaffolds `guardianx.config.ts` and pre-signing security hooks.
-   */
-  public handleInit(targetDir: string, force: boolean = false): CLIExecutionResult {
-    const configPath = path.join(targetDir, 'guardianx.config.ts');
-    const createdFiles: string[] = [];
-
-    if (!fs.existsSync(configPath) || force) {
-      fs.writeFileSync(configPath, STARTER_CONFIG_TEMPLATE, 'utf8');
-      createdFiles.push(configPath);
-    }
-
-    const lines = [
-      '🛡️  GuardianX Security Framework Initialized',
-      `   Config path: ${configPath}`,
-      '   Configured modules:',
-      '     ✔ Deterministic Invariant Engine (maxBalanceDrainPercentage, immutableStorageSlot)',
-      '     ✔ Tier-3 Flashbots Private Relay Circuit Breaker (pause, freezeVault, sweepToSafe)',
-      '     ✔ AI Agent Runtime Guardrail Middleware (Semantic Intent + Deterministic Hard Caps)',
-      '     ✔ Proof-of-Exploit (PoE) Ephemeral Fork Harness Generator',
-    ];
-
-    return {
-      exitCode: 0,
-      stdout: lines.join('\n'),
-      generatedFiles: createdFiles,
-    };
-  }
-
-  /**
-   * `guardianx simulate`: Tests local invariants against a target contract address and generates a Foundry PoE `.t.sol` test if violated.
-   */
-  public async handleSimulate(args: string[]): Promise<CLIExecutionResult> {
-    const targetFlagIdx = args.indexOf('--target');
-    const targetAddress =
-      targetFlagIdx !== -1 && args[targetFlagIdx + 1]
-        ? args[targetFlagIdx + 1]
-        : defaultGuardianXConfig.contracts[0].address;
-
-    const payloadFlagIdx = args.indexOf('--calldata');
-    const calldata =
-      payloadFlagIdx !== -1 && args[payloadFlagIdx + 1]
-        ? args[payloadFlagIdx + 1]
-        : '0x853828b6deadbeef'; // Simulated exploit payload triggering vault drain
-
-    const analyzer = new TransactionAnalyzer(defaultGuardianXConfig);
-    const candidateTx: TransactionPayload = {
-      chain: defaultGuardianXConfig.network.chain,
-      txHash: '0x9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e',
-      from: '0xDeadDeAddeAddEAddeadDEaDDEAdDeaDDeAD0000',
-      to: targetAddress,
-      value: 0n,
-      data: calldata,
-      gasLimit: 500000n,
-      blockNumber: 20500000,
-    };
-
-    const result = await analyzer.analyze(candidateTx);
-
-    const outputLines = [
-      '====================================================================',
-      '🔬 GuardianX Local Fork Simulation & Proof-of-Exploit (PoE) Engine',
-      '====================================================================',
-      `Target Contract : ${targetAddress}`,
-      `Candidate Tx    : ${candidateTx.txHash}`,
-      `Risk Score      : ${result.riskScore}/100 (${result.verdict})`,
-      `Assigned Tier   : Level ${result.riskTier}`,
-      `Violations      : ${result.invariantViolations.length} invariant(s) broken`,
-    ];
-
-    if (result.proofOfExploit) {
-      outputLines.push(
-        `PoE Confirmed   : YES (Drained ${result.proofOfExploit.totalValueDrainedWei.toString()} wei at block ${result.proofOfExploit.forkBlockNumber})`,
-        `Foundry Harness : ${result.proofOfExploit.foundryTestFileName}`
-      );
-    }
-
-    if (result.mitigationReceipt?.triggered) {
-      outputLines.push(
-        `Active Response : [${result.mitigationReceipt.actionsTaken.join(', ')}] bundled via ${result.mitigationReceipt.bundleResponse?.relayName}`,
-        `Relay Bundle ID : ${result.mitigationReceipt.bundleResponse?.bundleHash}`
-      );
-    }
-
-    return {
-      exitCode: 0,
-      stdout: outputLines.join('\n'),
-    };
-  }
-
-  /**
-   * `guardianx listen`: Starts the live mempool & state monitoring daemon loop.
-   */
-  public async handleListen(args: string[]): Promise<CLIExecutionResult> {
-    const once = args.includes('--once');
-    const rpcUrl = defaultGuardianXConfig.network.rpcUrl;
-    const contracts = defaultGuardianXConfig.contracts.map((c) => `${c.name} (${c.address})`).join(', ');
-
-    const outputLines = [
-      '====================================================================',
-      '📡 GuardianX Mempool & State Invariant Listener Active',
-      '====================================================================',
-      `Network RPC     : ${rpcUrl} (Chain ID: ${defaultGuardianXConfig.network.chainId})`,
-      `Private Relay   : ${defaultGuardianXConfig.network.privateRelayUrl} (${defaultGuardianXConfig.network.relayProvider})`,
-      `Protected Vaults: ${contracts}`,
-      `Active Rules    : ${defaultGuardianXConfig.invariants.map((i) => i.id).join(', ')}`,
-      `Status          : ${once ? 'Completed single mempool inspection cycle (--once).' : 'Streaming pending transactions & block state diffs...'}`,
-    ];
-
-    return {
-      exitCode: 0,
-      stdout: outputLines.join('\n'),
-    };
-  }
-
-  private getHelpBanner(): string {
-    return [
-      '🛡️  GuardianX CLI — Autonomous Web3 Circuit Breaker & AI Agent Firewall',
-      '',
-      'Usage:',
-      '  guardianx init                        Scaffold guardianx.config.ts & security hooks',
-      '  guardianx simulate [--target <addr>]  Run local fork invariant simulation & generate PoE .t.sol',
-      '  guardianx listen [--once]             Start live mempool & state invariant monitoring loop',
-      '  guardianx help                        Display this command reference',
-    ].join('\n');
-  }
-}
-
-// Execute directly when invoked via CLI binary / tsx
-const isDirectExecution =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  process.argv[1] &&
-  (process.argv[1].endsWith('cli/index.ts') ||
-    process.argv[1].endsWith('cli/index.js') ||
-    process.argv[1].endsWith('guardianx'));
-
-if (isDirectExecution) {
-  const cli = new GuardianXCLI();
-  cli.run(process.argv.slice(2)).then((res) => {
-    console.log(res.stdout);
-    process.exitCode = res.exitCode;
-  });
-}
