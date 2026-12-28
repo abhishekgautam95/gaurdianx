@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import type { AgentPolicy, AnalysisReport, RiskTier, SupportedChain } from '../src/types/index.ts';
+import { publishEvent } from './events.ts';
+import type { AgentPolicy, AnalysisReport, RiskTier, Severity, SupportedChain } from '../src/types/index.ts';
 
 export interface StoredScanRecord {
   id: string;
@@ -42,11 +43,27 @@ export interface SavedPolicyRecord {
   createdAt: string;
 }
 
+export interface AlertLogRecord {
+  id: string;
+  severity: Severity;
+  title: string;
+  summary: string;
+  chain: SupportedChain;
+  targetContract: string;
+  riskScore: number;
+  riskTier: RiskTier;
+  scanId: string | null;
+  bundleHash: string | null;
+  channels: string[];
+  createdAt: string;
+}
+
 export interface DatabaseSnapshot {
   version: 1;
   scans: StoredScanRecord[];
   monitors: MonitoredContractRecord[];
   policies: SavedPolicyRecord[];
+  alerts: AlertLogRecord[];
 }
 
 export interface PlatformStats {
@@ -60,6 +77,7 @@ export interface PlatformStats {
   activeMonitors: number;
   totalMonitors: number;
   savedPolicies: number;
+  alertsCount: number;
   byChain: Record<string, number>;
   recentScans: Array<{
     id: string;
@@ -74,6 +92,7 @@ export interface PlatformStats {
 const MAX_SCANS = 200;
 const MAX_MONITORS = 100;
 const MAX_POLICIES = 50;
+const MAX_ALERTS = 200;
 
 const DEFAULT_DB: DatabaseSnapshot = {
   version: 1,
@@ -91,6 +110,7 @@ const DEFAULT_DB: DatabaseSnapshot = {
       createdAt: '2026-01-01T00:00:00.000Z',
     },
   ],
+  alerts: [],
 };
 
 function resolveDefaultDataFile(): string {
@@ -112,6 +132,7 @@ function cloneDefault(): DatabaseSnapshot {
       allowedContracts: p.allowedContracts ? [...p.allowedContracts] : undefined,
       blockedSelectors: p.blockedSelectors ? [...p.blockedSelectors] : undefined,
     })),
+    alerts: [],
   };
 }
 
@@ -133,6 +154,7 @@ function ensureLoaded(): { db: DatabaseSnapshot; filePath: string } {
         scans: Array.isArray(parsed.scans) ? parsed.scans : [],
         monitors: Array.isArray(parsed.monitors) ? parsed.monitors : [],
         policies: Array.isArray(parsed.policies) ? parsed.policies : cloneDefault().policies,
+        alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
       };
       cachedFilePath = filePath;
       return { db: cachedDb, filePath };
@@ -195,6 +217,13 @@ export function saveScan(report: AnalysisReport): StoredScanRecord {
   }
 
   persist(db, filePath);
+  publishEvent('scan.created', {
+    id: record.id,
+    chain: record.chain,
+    riskTier: record.riskTier,
+    riskScore: record.riskScore,
+    targetContract: record.targetContract,
+  });
   return record;
 }
 
@@ -222,6 +251,7 @@ export function deleteScan(id: string): boolean {
   db.scans = db.scans.filter((s) => s.id !== id);
   if (db.scans.length === prevLen) return false;
   persist(db, filePath);
+  publishEvent('scan.deleted', { id });
   return true;
 }
 
@@ -230,6 +260,7 @@ export function clearScans(): number {
   const count = db.scans.length;
   db.scans = [];
   persist(db, filePath);
+  publishEvent('scans.cleared', { cleared: count });
   return count;
 }
 
@@ -263,6 +294,7 @@ export function upsertMonitor(input: {
     existing.enabled = input.enabled ?? existing.enabled;
     existing.updatedAt = now;
     persist(db, filePath);
+    publishEvent('monitor.updated', { id: existing.id, chain: existing.chain, enabled: existing.enabled });
     return existing;
   }
 
@@ -285,6 +317,7 @@ export function upsertMonitor(input: {
 
   db.monitors = [record, ...db.monitors];
   persist(db, filePath);
+  publishEvent('monitor.updated', { id: record.id, chain: record.chain, enabled: record.enabled });
   return record;
 }
 
@@ -294,6 +327,7 @@ export function deleteMonitor(id: string): boolean {
   db.monitors = db.monitors.filter((m) => m.id !== id);
   if (db.monitors.length === prevLen) return false;
   persist(db, filePath);
+  publishEvent('monitor.deleted', { id });
   return true;
 }
 
@@ -325,6 +359,7 @@ export function createPolicy(input: {
 
   db.policies = [record, ...db.policies];
   persist(db, filePath);
+  publishEvent('policy.created', { id: record.id, name: record.name });
   return record;
 }
 
@@ -334,7 +369,49 @@ export function deletePolicy(id: string): boolean {
   db.policies = db.policies.filter((p) => p.id !== id);
   if (db.policies.length === prevLen) return false;
   persist(db, filePath);
+  publishEvent('policy.deleted', { id });
   return true;
+}
+
+export function saveAlert(input: Omit<AlertLogRecord, 'id' | 'createdAt'>): AlertLogRecord {
+  const { db, filePath } = ensureLoaded();
+  const record: AlertLogRecord = {
+    ...input,
+    id: generateId('alert'),
+    createdAt: new Date().toISOString(),
+  };
+  db.alerts = [record, ...db.alerts].slice(0, MAX_ALERTS);
+  persist(db, filePath);
+  publishEvent('alert.created', {
+    id: record.id,
+    severity: record.severity,
+    chain: record.chain,
+    riskTier: record.riskTier,
+    title: record.title,
+  });
+  return record;
+}
+
+export function listAlerts(filter?: {
+  limit?: number;
+  severity?: Severity;
+  chain?: SupportedChain;
+}): AlertLogRecord[] {
+  const { db } = ensureLoaded();
+  const limit = Math.max(1, Math.min(200, filter?.limit ?? 50));
+  return db.alerts
+    .filter((a) => (!filter?.severity || a.severity === filter.severity))
+    .filter((a) => (!filter?.chain || a.chain === filter.chain))
+    .slice(0, limit);
+}
+
+export function clearAlerts(): number {
+  const { db, filePath } = ensureLoaded();
+  const count = db.alerts.length;
+  db.alerts = [];
+  persist(db, filePath);
+  publishEvent('alerts.cleared', { cleared: count });
+  return count;
 }
 
 export function getPlatformStats(): PlatformStats {
@@ -361,6 +438,7 @@ export function getPlatformStats(): PlatformStats {
     activeMonitors: db.monitors.filter((m) => m.enabled).length,
     totalMonitors: db.monitors.length,
     savedPolicies: db.policies.length,
+    alertsCount: db.alerts.length,
     byChain,
     recentScans: db.scans.slice(0, 8).map((s) => ({
       id: s.id,

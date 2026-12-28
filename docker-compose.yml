@@ -1,0 +1,21 @@
+services:
+  guardianx:
+    build: .
+    container_name: guardianx
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      PORT: "3001"
+      HOST: "0.0.0.0"
+      NODE_ENV: production
+      GUARDIANX_DATA_FILE: /data/guardianx-db.json
+      GUARDIANX_API_KEY: "${GUARDIANX_API_KEY:-}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-http://localhost:3001,http://127.0.0.1:3001}"
+      ETH_RPC_URL: "${ETH_RPC_URL:-}"
+      ETH_FALLBACK_RPC_URLS: "${ETH_FALLBACK_RPC_URLS:-}"
+    volumes:
+      - guardianx-data:/data
+
+volumes:
+  guardianx-data:

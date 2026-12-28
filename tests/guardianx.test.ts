@@ -46,7 +46,8 @@ import analyzeHandler from '../api/analyze.ts';
 import healthHandler from '../api/health.ts';
 import { resetRateLimitStore, checkRateLimit } from '../api/_security.ts';
 import { createFullstackServer } from '../server/index.ts';
-import { resetStoreCache } from '../server/store.ts';
+import { resetStoreCache, upsertMonitor } from '../server/store.ts';
+import { resetWatcherState, runWatcherCycle } from '../server/watcher.ts';
 
 const VAULT = '0x27182842E098f60e3D576794A5bFFb0777E025d3';
 const CALLER = '0x000000000000000000000000000000000000cafe';
@@ -940,10 +941,78 @@ describe('11. Fullstack HTTP Server & Persistent Store E2E', () => {
       });
       assert.equal(authDelScan.status, 200);
 
-      // 6. Unknown API route returns 404 JSON
+      // 6. Real-time SSE endpoint streams scan.created + alert.created events live
+      const abortCtrl = new AbortController();
+      const sseRes = await fetch(`${baseUrl}/api/events`, { signal: abortCtrl.signal });
+      assert.equal(sseRes.status, 200);
+      assert.match(sseRes.headers.get('content-type') ?? '', /text\/event-stream/);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      const firstChunk = decoder.decode((await reader.read()).value);
+      assert.match(firstChunk, /event: connected/);
+
+      await fetch(`${baseUrl}/api/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': 'secret-test-key' },
+        body: JSON.stringify({ scenario: 'euler-2023' }),
+      });
+      const eventChunk = decoder.decode((await reader.read()).value);
+      assert.match(eventChunk, /event: scan\.created/);
+      await reader.cancel().catch(() => {});
+      abortCtrl.abort();
+      reader.releaseLock();
+
+      // Tier-3 analyze automatically recorded an alert retrievable via /api/alerts
+      const alertsRes = await fetch(`${baseUrl}/api/alerts`);
+      assert.equal(alertsRes.status, 200);
+      const alertsBody = (await alertsRes.json()) as { alerts: Array<{ severity: string; riskTier: number }> };
+      assert.ok(alertsBody.alerts.length >= 1);
+      assert.equal(alertsBody.alerts[0].severity, 'critical');
+
+      // 7. Background watcher detects drain on enabled monitor & logs alert
+      resetWatcherState();
+      upsertMonitor({
+        name: 'Watched Vault',
+        chain: 'ethereum',
+        address: VAULT,
+        maxDrainPercentPerBlock: 15,
+        enabled: true,
+      });
+      const cycle = await runWatcherCycle({
+        resolveRpcUrls: () => ['https://rpc.mock'],
+        fetchImpl: async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body)) as { method: string };
+          if (parsed.method === 'eth_getBlockByNumber') {
+            return new Response(JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                number: '0x1406f41',
+                transactions: [
+                  { hash: '0xabc', from: CALLER, to: VAULT, input: '0x853828b6', value: '0x0' },
+                ],
+              },
+            }), { status: 200 });
+          }
+          return new Response(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: {
+              pre: { [VAULT]: { balance: `0x${(100n * ETH).toString(16)}` } },
+              post: { [VAULT]: { balance: '0x0' } },
+            },
+          }), { status: 200 });
+        },
+      });
+      assert.equal(cycle.monitorsChecked, 1);
+      assert.equal(cycle.transactionsAnalyzed, 1);
+      assert.equal(cycle.alertsTriggered, 1);
+
+      // 8. Unknown API route returns 404 JSON
       const notFound = await fetch(`${baseUrl}/api/unknown`);
       assert.equal(notFound.status, 404);
     } finally {
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (prevDataFile === undefined) delete process.env.GUARDIANX_DATA_FILE;
       else process.env.GUARDIANX_DATA_FILE = prevDataFile;

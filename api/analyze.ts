@@ -2,7 +2,7 @@ import { TransactionAnalyzer } from '../src/core/transactionAnalyzer.ts';
 import { BuiltInInvariants } from '../src/core/invariantEngine.ts';
 import { EvmRpcForkAdapter } from '../src/core/evmRpcForkAdapter.ts';
 import { ResilientRpcManager } from '../src/providers/resilientRpcManager.ts';
-import { saveScan } from '../server/store.ts';
+import { saveAlert, saveScan } from '../server/store.ts';
 import type { AnalysisReport, SupportedChain } from '../src/types/index.ts';
 import {
   applyCorsHeaders,
@@ -62,6 +62,20 @@ export async function analyzePayload(body: unknown): Promise<ApiAnalyzeResponse>
   }
 
   const stored = saveScan(report);
+  if (report.riskTier === 3) {
+    saveAlert({
+      severity: 'critical',
+      title: `Tier-3 Threat Detected (${report.chain})`,
+      summary: report.explanation,
+      chain: report.chain,
+      targetContract: report.targetContract,
+      riskScore: report.riskScore,
+      riskTier: 3,
+      scanId: stored.id,
+      bundleHash: report.mitigation.bundleHash,
+      channels: ['api'],
+    });
+  }
   return { status: 200, payload: { ...report, scanId: stored.id } };
 }
 

@@ -1,0 +1,7 @@
+node_modules
+dist
+dist-sdk
+data
+.git
+.env
+*.log

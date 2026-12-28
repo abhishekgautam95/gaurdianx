@@ -1,12 +1,15 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ApiRequestLike, ApiResponseLike } from '../api/_security.ts';
+import { applyCorsHeaders, applySecurityHeaders, type ApiRequestLike, type ApiResponseLike } from '../api/_security.ts';
+import { subscribeEvents } from './events.ts';
+import { startBackgroundWatcher } from './watcher.ts';
 import healthHandler from '../api/health.ts';
 import analyzeHandler from '../api/analyze.ts';
 import scansHandler from '../api/scans.ts';
 import monitorsHandler from '../api/monitors.ts';
 import policiesHandler from '../api/policies.ts';
+import alertsHandler from '../api/alerts.ts';
 import statsHandler from '../api/stats.ts';
 
 const MAX_BODY_BYTES = 1_048_576; // 1 MiB
@@ -126,6 +129,53 @@ export function createFullstackServer(options: FullstackServerOptions = {}): htt
     const parsedUrl = new URL(rawUrl, 'http://localhost');
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
 
+    if (pathname === '/api/events') {
+      const apiRes = createApiResponseAdapter(res);
+      applySecurityHeaders(apiRes);
+      const originAllowed = applyCorsHeaders(
+        { method: req.method, headers: req.headers, socket: { remoteAddress: req.socket.remoteAddress } },
+        apiRes,
+        'GET, OPTIONS'
+      );
+
+      if (req.method === 'OPTIONS') {
+        if (originAllowed) apiRes.status(204).end();
+        else apiRes.status(403).json({ error: 'Origin not allowed.' });
+        return;
+      }
+      if (!originAllowed) {
+        apiRes.status(403).json({ error: 'Origin not allowed by CORS policy.' });
+        return;
+      }
+      if (req.method !== 'GET') {
+        apiRes.status(405).json({ error: 'Method not allowed. Use GET.' });
+        return;
+      }
+
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.write(`event: connected\ndata: ${JSON.stringify({ timestamp: new Date().toISOString() })}\n\n`);
+
+      const unsubscribe = subscribeEvents((event) => {
+        res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      });
+
+      const heartbeat = setInterval(() => {
+        res.write(': heartbeat\n\n');
+      }, 25_000);
+
+      const cleanup = () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      return;
+    }
+
     if (pathname.startsWith('/api/')) {
       const apiRes = createApiResponseAdapter(res);
       let rawBody = '';
@@ -155,6 +205,8 @@ export function createFullstackServer(options: FullstackServerOptions = {}): htt
         routeHandler = analyzeHandler;
       } else if (pathname === '/api/stats') {
         routeHandler = statsHandler;
+      } else if (pathname === '/api/alerts') {
+        routeHandler = alertsHandler;
       } else if (pathname === '/api/scans' || pathname.startsWith('/api/scans/')) {
         if (pathname.startsWith('/api/scans/')) {
           query.id = decodeURIComponent(pathname.slice('/api/scans/'.length));
@@ -210,10 +262,18 @@ if (isDirectExecution) {
 
   server.listen(port, host, () => {
     console.log(`GuardianX Fullstack Server listening on http://${host}:${port}`);
-    console.log('API endpoints: /api/health, /api/analyze, /api/scans, /api/monitors, /api/policies, /api/stats');
+    console.log('API endpoints: /api/health, /api/analyze, /api/scans, /api/monitors, /api/policies, /api/alerts, /api/stats, /api/events');
   });
 
+  const watcherEnabled = process.env.GUARDIANX_WATCHER_ENABLED === 'true'
+    || (process.env.GUARDIANX_WATCHER_ENABLED !== 'false' && Boolean(process.env.ETH_RPC_URL?.trim()));
+  const stopWatcher = watcherEnabled ? startBackgroundWatcher() : () => {};
+  if (watcherEnabled) {
+    console.log('GuardianX background monitor watcher started.');
+  }
+
   const shutdown = () => {
+    stopWatcher();
     server.close(() => process.exit(0));
   };
   process.on('SIGINT', shutdown);

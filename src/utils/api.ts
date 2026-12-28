@@ -1,6 +1,31 @@
 import type { AnalysisReport, ReplayScenarioId, RiskTier, SupportedChain } from '../types/index.ts';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_KEY_STORAGE = 'guardianx_api_key';
+
+export function getStoredApiKey(): string {
+  try {
+    return sessionStorage.getItem(API_KEY_STORAGE) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredApiKey(key: string): void {
+  try {
+    if (key.trim()) {
+      sessionStorage.setItem(API_KEY_STORAGE, key.trim());
+    } else {
+      sessionStorage.removeItem(API_KEY_STORAGE);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getEventsUrl(): string {
+  return `${API_BASE}/api/events`;
+}
 
 export interface HealthResponse {
   status: string;
@@ -66,6 +91,7 @@ export interface StatsDTO {
   activeMonitors: number;
   totalMonitors: number;
   savedPolicies: number;
+  alertsCount: number;
   byChain: Record<string, number>;
   recentScans: Array<{
     id: string;
@@ -80,10 +106,12 @@ export interface StatsDTO {
 export type AnalyzedReportResponse = AnalysisReport & { scanId?: string };
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const apiKey = getStoredApiKey();
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(apiKey ? { 'X-API-Key': apiKey } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -184,6 +212,7 @@ export function createSavedPolicy(payload: {
   maxSlippageBps?: number;
   maxSingleTransferWei?: string;
   maxDailySpendWei?: string;
+  allowedContracts?: string[];
   blockedSelectors?: string[];
   requireNaturalLanguageIntent?: boolean;
 }): Promise<PolicyDTO> {
@@ -191,6 +220,29 @@ export function createSavedPolicy(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export interface AlertDTO {
+  id: string;
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  summary: string;
+  chain: SupportedChain;
+  targetContract: string;
+  riskScore: number;
+  riskTier: RiskTier;
+  scanId: string | null;
+  bundleHash: string | null;
+  channels: string[];
+  createdAt: string;
+}
+
+export function fetchAlerts(limit = 20): Promise<{ alerts: AlertDTO[] }> {
+  return apiRequest<{ alerts: AlertDTO[] }>(`/api/alerts?limit=${limit}`);
+}
+
+export function clearAllAlerts(): Promise<{ cleared: number }> {
+  return apiRequest<{ cleared: number }>('/api/alerts', { method: 'DELETE' });
 }
 
 export function deletePolicyById(id: string): Promise<{ deleted: boolean; id: string }> {

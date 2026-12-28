@@ -12,8 +12,11 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import { REPLAY_BENCHMARKS } from '../core/mockAttackEngine';
 import { TransactionAnalyzer } from '../core/transactionAnalyzer';
+import { postAnalyze } from '../utils/api';
 import { saveReportToHistory } from '../utils/history';
 import type { ReplayScenarioId } from '../types/index';
+
+const sharedAnalyzer = new TransactionAnalyzer();
 
 const Home = () => {
   const navigate = useNavigate();
@@ -50,15 +53,22 @@ const Home = () => {
   ];
 
   const handleReplay = async (scenarioId: ReplayScenarioId) => {
-    const analyzer = new TransactionAnalyzer();
-    const report = await analyzer.replayExploit(scenarioId);
-    const serializable = {
-      ...report,
-      benchmark: report.benchmark,
-    };
-    localStorage.setItem('guardianx_last_report', JSON.stringify(serializable));
-    saveReportToHistory(serializable);
-    navigate('/result', { state: { report: serializable } });
+    try {
+      const apiReport = await postAnalyze({ scenario: scenarioId });
+      localStorage.setItem('guardianx_last_report', JSON.stringify(apiReport));
+      saveReportToHistory(apiReport);
+      navigate(apiReport.scanId ? `/result?id=${encodeURIComponent(apiReport.scanId)}` : '/result', {
+        state: { report: apiReport, scanId: apiReport.scanId },
+      });
+      return;
+    } catch {
+      // Fall back seamlessly to local deterministic engine when backend API is offline
+    }
+
+    const report = await sharedAnalyzer.replayExploit(scenarioId);
+    localStorage.setItem('guardianx_last_report', JSON.stringify(report));
+    saveReportToHistory(report);
+    navigate('/result', { state: { report } });
   };
 
   return (

@@ -43,6 +43,7 @@ export default function handler(req: ApiRequestLike, res: ApiResponseLike) {
       scans: stats.totalScans,
       activeMonitors: stats.activeMonitors,
       savedPolicies: stats.savedPolicies,
+      alerts: stats.alertsCount,
     },
     builders: DEFAULT_MEV_BUILDERS.map((b) => ({
       builder: b.builder,
