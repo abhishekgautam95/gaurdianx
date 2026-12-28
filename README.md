@@ -2,16 +2,34 @@
 
 # GuardianX `v2.2`
 
-### **Autonomous Web3 Circuit Breaker, Proof-of-Exploit (PoE) Fork Simulator & AI Agent Runtime Firewall**
+### **Fullstack Web3 Circuit Breaker, Proof-of-Exploit (PoE) Fork Simulator & AI Agent Runtime Firewall**
 
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.6_Strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/UI-React_18_%2B_Vite-61DAFB?logo=react&logoColor=0f172a)](https://vitejs.dev/)
 [![Solidity](https://img.shields.io/badge/Solidity-0.8.20_Safe_Module-363636?logo=solidity)](./contracts/GuardianXSafeModule.sol)
-[![Tests](https://img.shields.io/badge/Test_Suite-27%2F27_Passing-10B981)](./tests/guardianx.test.ts)
+[![Tests](https://img.shields.io/badge/Test_Suite-35%2F35_Passing-10B981)](./tests/guardianx.test.ts)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
 
-*Simulate pending transactions in ephemeral forks, prove state invariant violations deterministically with tailored Foundry `.t.sol` harnesses, intercept prompt-injected AI agent tool calls before signing, and fan out emergency mitigation bundles across private MEV builders.*
+*Simulate candidate EVM transactions against state invariants, generate runnable Foundry `.t.sol` Proof-of-Exploit harnesses, intercept prompt-injected or obfuscated AI agent calls before signing, manage contract monitors and policies from a frosted liquid-glass command center, and dispatch emergency Safe module bundles across private MEV builders.*
 
 </div>
+
+---
+
+## Table of Contents
+
+- [Core Architecture](#core-architecture)
+- [Fullstack Request & Defense Flow](#fullstack-request--defense-flow)
+- [Quickstart](#quickstart)
+- [REST API Reference](#rest-api-reference)
+- [Historical Exploit Replay Benchmarks](#historical-exploit-replay-benchmarks)
+- [Safe{Wallet} Module & Verified Selectors](#safewallet-module--verified-selectors)
+- [AI Agent Firewall SDK](#ai-agent-firewall-sdk)
+- [Configuration](#configuration)
+- [CLI & GitHub Action](#cli--github-action)
+- [Project Structure](#project-structure)
+- [Verification & Security Notes](#verification--security-notes)
+- [License](#license)
 
 ---
 
@@ -19,43 +37,86 @@
 
 | Pillar | Capability | Implementation |
 | :--- | :--- | :--- |
-| **1. Deterministic Proof-of-Exploit (PoE)** | Evaluates state diffs against invariants and generates tailored Foundry `.t.sol` assertions (`assertLt`, `vm.load` + `assertNotEq`, `totalSupply()`). | [`SimulationRunner`](./src/core/simulationRunner.ts) & [`EvmRpcForkAdapter`](./src/core/evmRpcForkAdapter.ts) |
-| **2. Multi-Builder Private Circuit Breaker** | Routes Tier-1/2/3 responses (confirmed PoE aligns to `>= 85`) and fans out `eth_sendBundle` calls across **Flashbots**, **Titan Builder**, **Beaverbuild**, and **MEV-Blocker**. | [`ActiveMitigationEngine`](./src/core/circuitBreaker.ts) & [`MultiBuilderBroadcaster`](./src/relays/multiBuilderBroadcaster.ts) |
-| **3. Non-Custodial Safe{Wallet} Module** | Solidity `0.8.20` module with 2-step ownership, guardian cooldowns, atomic `pauseAndSweepNative()`, safe ERC-20 `staticcall` sweeps, and `immutable SAFE_TREASURY`. | [`GuardianXSafeModule.sol`](./contracts/GuardianXSafeModule.sol) |
-| **4. AI Agent Runtime Firewall** | ABI-accurate checks for `approve()`, `setApprovalForAll(true)`, EIP-2612 `permit()`, Permit2, hidden `multicall` selectors, prompt injection, and 24h rolling spend caps. | [`guardrailMiddleware`](./src/agents/guardrailMiddleware.ts) & [`createGuardianWallet`](./src/agents/createGuardianWallet.ts) |
-| **5. Enterprise KMS & RPC Resilience** | `IKeySigner` adapters (`LocalPrivateKeySigner`, `KmsSignerAdapter`, `MultisigSafeSignerAdapter`) + multi-RPC failover with bounded mempool ring buffer. | [`src/signers`](./src/signers/index.ts) & [`ResilientRpcManager`](./src/providers/resilientRpcManager.ts) |
-
-> **Demo / Dry-Run Note:** Offline replay simulations, signer adapters, MEV builder fan-out, and webhook alerts default to deterministic dry-run mode until live RPC URLs, KMS callbacks, `createHttpBundleSubmitter`, and webhook URLs are injected.
+| **1. Proof-of-Exploit (PoE) Simulator** | Evaluates pre/post state diffs against balance-drain, EIP-1967 storage-slot, and `totalSupply` invariants; emits tailored Foundry `.t.sol` tests with resolved fork block numbers. | [`SimulationRunner`](./src/core/simulationRunner.ts) · [`EvmRpcForkAdapter`](./src/core/evmRpcForkAdapter.ts) |
+| **2. Multi-Builder Private Circuit Breaker** | Classifies Tier-1/2/3 responses (confirmed PoE escalates to `>= 85`), ABI-encodes Safe module calldata, guards live relays with raw-hex validation, and fans out `eth_sendBundle` across **Flashbots**, **Titan Builder**, **Beaverbuild**, and **MEV-Blocker**. | [`ActiveMitigationEngine`](./src/core/circuitBreaker.ts) · [`privateRelay.ts`](./src/relays/privateRelay.ts) · [`MultiBuilderBroadcaster`](./src/relays/multiBuilderBroadcaster.ts) |
+| **3. Non-Custodial Safe{Wallet} Module** | Solidity `0.8.20` module with cancelable 2-step ownership, per-selector & per-asset cooldowns, atomic `pauseAndSweepNative()`, safe ERC-20 `staticcall` sweeps, and `immutable SAFE_TREASURY`. | [`GuardianXSafeModule.sol`](./contracts/GuardianXSafeModule.sol) · [`GuardianXSafeModule.t.sol`](./tests/contracts/GuardianXSafeModule.t.sol) |
+| **4. AI Agent Runtime Firewall** | ABI-accurate checks for `approve()`, `setApprovalForAll(true)`, EIP-2612 `permit()`, Permit2, recursive ABI-decoded `multicall` / `Multicall3.aggregate3`, prompt injection, and race-safe 24h rolling spend caps. | [`guardrailMiddleware.ts`](./src/agents/guardrailMiddleware.ts) · [`createGuardianWallet.ts`](./src/agents/createGuardianWallet.ts) · [`frameworkAdapters.ts`](./src/agents/frameworkAdapters.ts) |
+| **5. Fullstack Command Center & Store** | Zero-dependency Node HTTP server (`node:http`) with atomic disk persistence (`scans`, `monitors`, `policies`), optional `X-API-Key` auth, strict payload validation, bounded rate limiting, and a liquid-glass React UI with shareable `/result?id=` links. | [`server/index.ts`](./server/index.ts) · [`server/store.ts`](./server/store.ts) · [`Monitors.tsx`](./src/pages/Monitors.tsx) |
+| **6. Enterprise Signers & RPC Failover** | `IKeySigner` adapters (`LocalPrivateKeySigner`, `KmsSignerAdapter`, `MultisigSafeSignerAdapter`), multi-RPC health cooldowns with bounded mempool ring buffer, and isolated alert webhooks (Discord, Slack, Telegram, PagerDuty). | [`src/signers`](./src/signers/index.ts) · [`ResilientRpcManager`](./src/providers/resilientRpcManager.ts) · [`IncidentNotifier`](./src/alerts/incidentNotifier.ts) |
 
 ---
 
-## Quickstart & Verification
+## Fullstack Request & Defense Flow
+
+```mermaid
+flowchart LR
+  UI["React Liquid-Glass UI<br/>(Home · Sandbox · Monitors · Result)"] -->|"/api/*"| SRV["Node Server / Vercel API<br/>(server/index.ts · api/)"]
+  SRV --> SEC["Validation, CORS,<br/>Rate Limit & X-API-Key"]
+  SEC --> ENG["TransactionAnalyzer<br/>(Firewall + Invariant Engine)"]
+  ENG --> RPC["ResilientRpcManager<br/>+ EvmRpcForkAdapter"]
+  ENG --> CB["ActiveMitigationEngine<br/>(Safe Calldata + 4 MEV Builders)"]
+  SEC --> DB["Atomic File Store<br/>(server/store.ts)"]
+  CB --> ALERT["IncidentNotifier<br/>(Discord · Slack · Telegram · PagerDuty)"]
+```
+
+---
+
+## Quickstart
+
+Requires **Node.js 22.6+** (tested on **Node 24**).
 
 ```bash
+# 1. Install dependencies
 npm install
 
-# Start Dark Command Center UI (http://localhost:5173)
+# 2. Run fullstack development mode
+#    Vite UI on http://localhost:5173 + Node API on http://localhost:3001 (/api proxied)
+npm run dev:full
+
+# Or run frontend-only offline demo mode
 npm run dev
+```
 
-# Build distributable SDK (dist-sdk/index.js + cli.js + .d.ts)
-npm run build:sdk
+### Production Build & Self-Hosted Fullstack Server
 
-# Run CLI exploit simulator or live block listener
-node dist-sdk/cli.js simulate --scenario euler-2023
-node dist-sdk/cli.js listen --rpc "$ETH_RPC_URL" --target 0x1111111111111111111111111111111111111111
+```bash
+# Builds SDK (dist-sdk/), React UI (dist/), and serves everything on http://localhost:3001
+npm start
+```
 
-# Generate Safe{Wallet} module CREATE2 deployment manifest
-npm run deploy:safe-module
+### Verification Suite
 
-# Full verification gate (ESLint, strict TypeScript, 27 tests, SDK + UI build)
+```bash
+# ESLint, strict TypeScript (app + node + server + api), 35 unit/E2E tests, SDK + UI builds
 npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 ---
 
+## REST API Reference
+
+All routes are served identically by [`server/index.ts`](./server/index.ts) (supports dynamic `:id` segments) and Vercel serverless functions (`api/`). Mutating routes enforce `X-API-Key` when `GUARDIANX_API_KEY` is configured.
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Service status, version, `liveRpcChains`, `authRequired`, MEV builders, and DB counts. |
+| `POST` | `/api/analyze` | Analyze `{ chain, from, to/targetContract, valueWei, txHash, txData, blockTag, naturalLanguageObjective, slippageBps, policy }` or `{ scenario }`. Persists scan and returns `scanId`. |
+| `GET` | `/api/scans` | List persisted scan reports (supports `?limit=`, `?chain=`, `?tier=`) with aggregate stats. |
+| `GET` | `/api/scans/:id` | Retrieve a single saved report (powers shareable `/result?id=<scanId>` links). |
+| `DELETE` | `/api/scans` / `/api/scans/:id` | Clear all scans or delete a single scan *(API key protected when set)*. |
+| `GET` | `/api/monitors` | List protected contract monitors with auto-updated `lastRiskTier` and `lastCheckedAt`. |
+| `POST` | `/api/monitors` | Create or update `{ name, chain, address, maxDrainPercentPerBlock, enabled }` *(API key protected when set)*. |
+| `DELETE` | `/api/monitors/:id` | Remove a contract monitor *(API key protected when set)*. |
+| `GET` | `/api/policies` | List saved reusable AI Agent Firewall policies. |
+| `POST` | `/api/policies` | Save `{ name, maxSlippageBps, maxSingleTransferWei, maxDailySpendWei, allowedContracts, blockedSelectors, requireNaturalLanguageIntent }` *(API key protected when set)*. |
+| `DELETE` | `/api/policies/:id` | Remove a saved policy *(API key protected when set)*. |
+| `GET` | `/api/stats` | Aggregate metrics: total scans, Tier-1/2/3 breakdown, critical rate %, active monitors, and chain counts. |
+
+---
+
 ## Historical Exploit Replay Benchmarks
 
-Offline replays in [`MockAttackEngine`](./src/core/mockAttackEngine.ts):
+Offline deterministic replays in [`MockAttackEngine`](./src/core/mockAttackEngine.ts):
 
 | Exploit Scenario | Historical Loss | Violated Invariant | Pre-Attack Reserve | Unprotected | GuardianX Protected |
 | :--- | :---: | :--- | :---: | :---: | :---: |
@@ -65,25 +126,136 @@ Offline replays in [`MockAttackEngine`](./src/core/mockAttackEngine.ts):
 
 ---
 
-## Serverless API (Unified with `src/`)
+## Safe{Wallet} Module & Verified Selectors
 
-- `GET /api/health` — Engine status, version (`2.2.0`), supported chains, and MEV builder endpoints ([`api/health.ts`](./api/health.ts)).
-- `POST /api/analyze` — Shared `TransactionAnalyzer` endpoint supporting `{ chain, txHash, txData, targetContract, naturalLanguageObjective, slippageBps, policy }` or `{ scenario }`, with strict validation, CORS allowlisting, security headers, and rate limiting ([`api/analyze.ts`](./api/analyze.ts)).
+[`contracts/GuardianXSafeModule.sol`](./contracts/GuardianXSafeModule.sol) restricts emergency operators exclusively to allowlisted calls and sweeps to the immutable `SAFE_TREASURY` — zero arbitrary calldata and zero `DelegateCall` operations.
+
+| Function | Verified Keccak-256 Selector |
+| :--- | :---: |
+| `pause()` | `0x8456cb59` |
+| `freezeVault()` | `0xe9aa774f` |
+| `triggerEmergencyPause(address)` | `0x3a671993` |
+| `triggerFreezeVault(address)` | `0x05c75718` |
+| `pauseAndSweepNative(address,uint256)` | `0xf1c77042` |
+| `sweepNativeToSafeTreasury(uint256)` | `0x19db51be` |
+| `sweepERC20ToSafeTreasury(address)` | `0x8895fd56` |
+
+Generate a deterministic CREATE2 deployment manifest:
+
+```bash
+npm run deploy:safe-module
+```
 
 ---
 
-## CI/CD
+## AI Agent Firewall SDK
 
-- **Repository CI**: [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs lint, typecheck, tests, SDK + UI builds, CLI smoke test, and Foundry contract tests (`forge test -vvv`).
-- **PR Action**: [`action.yml`](./action.yml)
+Wrap any wallet client or agent tool (Viem, Ethers, LangChain, Coinbase AgentKit, ElizaOS):
+
+```ts
+import { createGuardianWallet, withGuardianToolGuardrails } from './src/index.ts';
+
+const safeWallet = createGuardianWallet({
+  client: walletClient,
+  chain: 'ethereum',
+  policy: {
+    maxSlippageBps: 75,
+    maxSingleTransferWei: 1n * 10n ** 18n,
+    maxDailySpendWei: 5n * 10n ** 18n,
+    allowedContracts: ['0x7a250d5630b4cf539739df2c5dacb4c659f2488d'],
+    blockedSelectors: ['0xf2fde38b', '0x3659cfe6'],
+    requireNaturalLanguageIntent: true,
+  },
+});
+
+const safeTool = withGuardianToolGuardrails(swapTool, {
+  agentId: 'treasury-agent-1',
+  getDailySpentWei: () => safeWallet.getDailySpentWei(),
+  policy: safeWallet.policy,
+});
+```
+
+---
+
+## Configuration
+
+Copy [`.env.example`](./.env.example) to `.env` for local or server deployments:
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `PORT` / `HOST` | `3001` / `0.0.0.0` | Standalone fullstack server bind address. |
+| `GUARDIANX_DATA_FILE` | `./data/guardianx-db.json` | Persistent JSON store path (`/tmp/guardianx-db.json` on serverless). |
+| `GUARDIANX_API_KEY` | *(unset)* | Optional `X-API-Key` secret protecting mutating API endpoints. |
+| `CORS_ORIGIN` | Vercel + localhost origins | Comma-separated CORS allowlist. |
+| `API_RATE_LIMIT` | `100` | Max requests per IP per 15-minute window (bounded store). |
+| `ETH_RPC_URL` / `*_RPC_URL` | *(unset)* | Enables live `debug_traceCall` (`prestateTracer`) for Ethereum, Arbitrum, Base, Optimism, Avalanche, or Polygon. |
+| `ETH_FALLBACK_RPC_URLS` | *(unset)* | Comma-separated failover RPC endpoints for `ResilientRpcManager`. |
+| `VITE_API_URL` | *(blank — uses `/api`)* | Optional remote API base URL for static frontend hosting. |
+
+---
+
+## CLI & GitHub Action
+
+```bash
+# Build distributable SDK & CLI bundles
+npm run build:sdk
+
+# Replay a historical exploit and print PoE summary
+node dist-sdk/cli.js simulate --scenario euler-2023
+
+# Monitor live blocks with automatic RPC failover
+node dist-sdk/cli.js listen \
+  --rpc "$ETH_RPC_URL" \
+  --fallback-rpc "$ETH_FALLBACK_RPC_URLS" \
+  --target 0x1111111111111111111111111111111111111111
+```
+
+Reusable PR workflow gate ([`action.yml`](./action.yml) sets up Node 24 automatically):
 
 ```yaml
 - name: GuardianX Invariant & Proof-of-Exploit Gate
-  uses: abhishekgautam95/gaurdianx@v2.2.0
+  uses: abhishekgautam95/gaurdianx@main
   with:
     target-contract: '0x1111111111111111111111111111111111111111'
     scenario: 'euler-2023'
 ```
+
+---
+
+## Project Structure
+
+```text
+GuardianX/
+├── api/                        # Serverless / REST handlers (analyze, health, scans, monitors, policies, stats)
+├── contracts/                  # GuardianXSafeModule.sol (Solidity 0.8.20)
+├── scripts/                    # CREATE2 deployment manifest generator
+├── server/
+│   ├── dev.ts                  # Launches API server + Vite dev proxy together
+│   ├── index.ts                # Standalone Node HTTP server (API + dist/ SPA)
+│   └── store.ts                # Atomic file-backed persistence layer
+├── src/
+│   ├── agents/                 # Agent firewall, multicall ABI decoder, wallet & tool wrappers
+│   ├── alerts/                 # Discord / Slack / Telegram / PagerDuty notifier
+│   ├── cli/                    # guardianx CLI (init, simulate, listen)
+│   ├── components/             # Liquid-glass Navbar
+│   ├── core/                   # TransactionAnalyzer, SimulationRunner, EvmRpcForkAdapter, InvariantEngine, CircuitBreaker
+│   ├── pages/                  # Home, Analyze, Monitors, Result
+│   ├── providers/              # ResilientRpcManager with cooldown & bounded ring buffer
+│   ├── relays/                 # Safe calldata encoders & MultiBuilderBroadcaster
+│   ├── signers/                # Local, AWS/GCP KMS, and Safe EIP-712 signer adapters
+│   └── utils/                  # API client, local fallback history, liquid pointer tracker
+└── tests/
+    ├── contracts/              # Foundry tests (GuardianXSafeModule.t.sol)
+    └── guardianx.test.ts       # 35 unit, security, and live HTTP E2E tests
+```
+
+---
+
+## Verification & Security Notes
+
+- **CI Pipeline:** [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs ESLint, strict TypeScript checks, all 35 Node tests (including live HTTP E2E CRUD + API key tests), SDK + UI builds, CLI smoke checks, and Foundry contract tests (`forge test -vvv`).
+- **Dry-Run Defaults:** Offline exploit replays, signer adapters, MEV builder fan-out, and webhook alerts operate in safe dry-run mode until live RPC URLs, raw signed EIP-1559 transactions, KMS callbacks, and webhook URLs are configured.
+- **Multi-Region Deployments:** The built-in file store and bounded in-memory rate limiter are ideal for single-node or demo deployments; swap in Postgres/Redis/Upstash for multi-instance serverless scale.
 
 ---
 
