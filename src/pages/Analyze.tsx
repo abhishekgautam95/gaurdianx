@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { ShieldAlert, Play, Zap, Cpu, AlertTriangle, Clock, Trash2, Cloud, SlidersHorizontal } from 'lucide-react';
+import { ShieldAlert, Play, Zap, Cpu, AlertTriangle, Clock, Trash2, Cloud, SlidersHorizontal, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { TransactionAnalyzer } from '../core/transactionAnalyzer';
 import { REPLAY_BENCHMARKS } from '../core/mockAttackEngine';
@@ -162,56 +162,60 @@ const Analyze = () => {
         </motion.div>
 
         {/* Tab switcher */}
-        <div className="flex gap-2 p-1 rounded-xl bg-slate-900 border border-slate-800 mb-6">
+        <div className="gx-card-sub flex gap-1.5 p-1.5 mb-6">
           <button
             type="button"
             onClick={() => setTab('firewall')}
-            className={`flex-1 inline-flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+            className={`flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/50 ${
               tab === 'firewall'
-                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                : 'text-slate-400 hover:text-white'
+                ? 'bg-slate-800/95 text-white border border-slate-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_4px_12px_-4px_rgba(2,6,23,0.8)]'
+                : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-900/70'
             }`}
           >
-            <Cpu className="h-4 w-4" />
+            <Cpu className={`h-4 w-4 ${tab === 'firewall' ? 'text-sky-400' : ''}`} />
             Custom Tx &amp; Agent Firewall
           </button>
           <button
             type="button"
             onClick={() => setTab('replay')}
-            className={`flex-1 inline-flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+            className={`flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50 ${
               tab === 'replay'
-                ? 'bg-violet-500/20 text-violet-300 border border-violet-500/30'
-                : 'text-slate-400 hover:text-white'
+                ? 'bg-slate-800/95 text-white border border-slate-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_4px_12px_-4px_rgba(2,6,23,0.8)]'
+                : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-900/70'
             }`}
           >
-            <Play className="h-4 w-4" />
+            <Play className={`h-4 w-4 ${tab === 'replay' ? 'text-violet-400' : ''}`} />
             Historical Exploit Replay
           </button>
         </div>
 
         {tab === 'firewall' ? (
-          <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-6 sm:p-8 shadow-2xl">
-            <div className="flex flex-wrap gap-2 mb-6">
+          <div className="gx-card p-6 sm:p-8">
+            <div className="flex flex-wrap items-center gap-2 mb-6 pb-5 border-b border-slate-800/70">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 mr-1">Presets</span>
               <button
                 type="button"
                 onClick={() => applyPreset('injection')}
-                className="text-xs px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25"
+                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-rose-500/10 text-rose-300 border border-rose-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] hover:bg-rose-500/20 hover:border-rose-400/40 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/50"
               >
-                Load Prompt Injection + withdrawAll()
+                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                Prompt Injection + withdrawAll()
               </button>
               <button
                 type="button"
                 onClick={() => applyPreset('upgrade')}
-                className="text-xs px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25"
+                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-amber-500/10 text-amber-300 border border-amber-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] hover:bg-amber-500/20 hover:border-amber-400/40 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50"
               >
-                Load Proxy upgradeTo() Hijack
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                Proxy upgradeTo() Hijack
               </button>
               <button
                 type="button"
                 onClick={() => applyPreset('safe')}
-                className="text-xs px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25"
+                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] hover:bg-emerald-500/20 hover:border-emerald-400/40 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50"
               >
-                Load Safe Uniswap Swap
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                Safe Uniswap Swap
               </button>
             </div>
 
@@ -224,7 +228,7 @@ const Analyze = () => {
                   id="chain-select"
                   value={chain}
                   onChange={(e) => setChain(e.target.value as SupportedChain)}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+                  className="gx-input text-sm"
                 >
                   {CHAINS.map((c) => (
                     <option key={c} value={c}>
@@ -244,7 +248,7 @@ const Analyze = () => {
                     type="text"
                     value={targetContract}
                     onChange={(e) => setTargetContract(e.target.value)}
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-xs font-mono text-white focus:border-sky-500 focus:outline-none"
+                    className="gx-input text-xs font-mono"
                   />
                 </div>
 
@@ -257,21 +261,21 @@ const Analyze = () => {
                     type="text"
                     value={txHash}
                     onChange={(e) => setTxHash(e.target.value)}
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-xs font-mono text-white focus:border-sky-500 focus:outline-none"
+                    className="gx-input text-xs font-mono"
                   />
                 </div>
               </div>
 
               <div>
                 <label htmlFor="tx-data" className="block text-sm font-medium text-slate-300 mb-2">
-                  Calldata (`txData`)
+                  Calldata <span className="font-mono text-xs text-slate-500">(txData)</span>
                 </label>
                 <input
                   id="tx-data"
                   type="text"
                   value={txData}
                   onChange={(e) => setTxData(e.target.value)}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-xs font-mono text-amber-200 focus:border-sky-500 focus:outline-none"
+                  className="gx-input text-xs font-mono text-amber-200"
                 />
               </div>
 
@@ -284,29 +288,32 @@ const Analyze = () => {
                   rows={3}
                   value={objective}
                   onChange={(e) => setObjective(e.target.value)}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+                  className="gx-input text-sm leading-relaxed"
                 />
               </div>
 
               {/* Custom Agent Policy Controls */}
-              <div className="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden">
+              <div className="gx-card-sub overflow-hidden">
                 <button
                   type="button"
                   aria-expanded={showPolicy}
                   onClick={() => setShowPolicy((prev) => !prev)}
-                  className="w-full px-4 py-3 flex items-center justify-between text-xs font-medium text-slate-300 hover:text-white"
+                  className="w-full px-4 py-3.5 flex items-center justify-between text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-900/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400/50"
                 >
                   <span className="inline-flex items-center gap-2">
                     <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
                     Agent Policy Caps &amp; Allowlist Rules
                   </span>
-                  <span className="font-mono text-slate-500">{showPolicy ? 'Hide' : 'Configure'}</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono text-slate-400">
+                    {showPolicy ? 'Hide' : 'Configure'}
+                    <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-200 ${showPolicy ? 'rotate-180' : ''}`} />
+                  </span>
                 </button>
                 {showPolicy && (
-                  <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 space-y-4 text-xs">
+                  <div className="px-4 pb-4 pt-3 border-t border-slate-800/80 space-y-4 text-xs">
                     <div className="grid sm:grid-cols-2 gap-3">
                       <div>
-                        <label htmlFor="max-slippage" className="block text-slate-400 mb-1">
+                        <label htmlFor="max-slippage" className="block text-slate-400 mb-1.5">
                           Max Allowed Slippage (bps)
                         </label>
                         <input
@@ -315,11 +322,11 @@ const Analyze = () => {
                           min="0"
                           value={maxSlippageBps}
                           onChange={(e) => setMaxSlippageBps(e.target.value)}
-                          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 font-mono text-white"
+                          className="gx-input py-2 text-xs font-mono"
                         />
                       </div>
                       <div>
-                        <label htmlFor="sim-slippage" className="block text-slate-400 mb-1">
+                        <label htmlFor="sim-slippage" className="block text-slate-400 mb-1.5">
                           Tx Simulated Slippage (bps)
                         </label>
                         <input
@@ -328,28 +335,28 @@ const Analyze = () => {
                           min="0"
                           value={simulatedSlippageBps}
                           onChange={(e) => setSimulatedSlippageBps(e.target.value)}
-                          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 font-mono text-white"
+                          className="gx-input py-2 text-xs font-mono"
                         />
                       </div>
                     </div>
 
-                    <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={requireIntent}
                         onChange={(e) => setRequireIntent(e.target.checked)}
-                        className="rounded border-slate-600 bg-slate-900"
+                        className="rounded border-slate-600 bg-slate-900 accent-sky-500"
                       />
                       Require non-empty natural-language objective
                     </label>
 
-                    <div className="space-y-2">
-                      <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <div className="space-y-2.5">
+                      <label className="flex items-center gap-2.5 text-slate-300 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={enforceAllowlist}
                           onChange={(e) => setEnforceAllowlist(e.target.checked)}
-                          className="rounded border-slate-600 bg-slate-900"
+                          className="rounded border-slate-600 bg-slate-900 accent-sky-500"
                         />
                         Enforce single allowed target contract
                       </label>
@@ -359,7 +366,7 @@ const Analyze = () => {
                           aria-label="Allowed target contract address"
                           value={allowedContract}
                           onChange={(e) => setAllowedContract(e.target.value)}
-                          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 font-mono text-white"
+                          className="gx-input py-2 text-xs font-mono"
                         />
                       )}
                     </div>
@@ -368,22 +375,22 @@ const Analyze = () => {
               </div>
 
               {error && (
-                <div role="alert" className="rounded-lg bg-rose-500/10 border border-rose-500/40 p-3 flex items-center gap-2 text-sm text-rose-300">
+                <div role="alert" className="rounded-xl bg-rose-500/10 border border-rose-500/35 p-3.5 flex items-center gap-2.5 text-sm text-rose-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
                   <ShieldAlert className="h-4 w-4 shrink-0" />
                   <span>{error}</span>
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-                <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="inline-flex rounded-xl bg-slate-950/90 border border-slate-800 p-1 text-xs">
                   <button
                     type="button"
                     aria-pressed={executionMode === 'local'}
                     onClick={() => setExecutionMode('local')}
-                    className={`px-3 py-1 rounded-md font-medium transition-colors ${
+                    className={`px-3 py-1.5 rounded-lg font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/50 ${
                       executionMode === 'local'
-                        ? 'bg-sky-500/20 text-sky-300'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-slate-800 text-sky-300 border border-slate-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                        : 'text-slate-400 border border-transparent hover:text-white'
                     }`}
                   >
                     In-Browser Engine
@@ -392,10 +399,10 @@ const Analyze = () => {
                     type="button"
                     aria-pressed={executionMode === 'api'}
                     onClick={() => setExecutionMode('api')}
-                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-md font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50 ${
                       executionMode === 'api'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                        : 'text-slate-400 border border-transparent hover:text-white'
                     }`}
                   >
                     <Cloud className="h-3 w-3" />
@@ -407,7 +414,7 @@ const Analyze = () => {
                 </span>
               </div>
 
-              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-3 flex items-start gap-2.5 text-xs text-amber-200">
+              <div className="rounded-xl bg-amber-500/[0.07] border border-amber-500/25 p-3.5 flex items-start gap-2.5 text-xs text-amber-200/95">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
                 <span>
                   Running deterministic simulation engine with dry-run MEV builder telemetry (configure RPC URLs &amp; KMS keys for live broadcast).
@@ -417,10 +424,19 @@ const Analyze = () => {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full inline-flex items-center justify-center gap-2 bg-gradient-to-r from-sky-500 to-violet-600 text-white py-3.5 rounded-xl font-semibold hover:opacity-95 transition-opacity disabled:opacity-50"
+                className="gx-btn-primary w-full py-3.5 text-sm sm:text-base"
               >
-                <Zap className="h-5 w-5" />
-                {isLoading ? 'Running Simulation...' : 'Run Invariant & Firewall Analysis'}
+                {isLoading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Running Simulation...
+                  </>
+                ) : (
+                  <>
+                    <Zap className="h-4 w-4" />
+                    Run Invariant &amp; Firewall Analysis
+                  </>
+                )}
               </button>
             </form>
           </div>
@@ -429,28 +445,36 @@ const Analyze = () => {
             {REPLAY_BENCHMARKS.map((item) => (
               <div
                 key={item.id}
-                className="rounded-2xl bg-slate-900/70 border border-slate-800 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-slate-700 transition-colors"
+                className="gx-card-interactive p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5"
               >
-                <div>
-                  <div className="flex items-center gap-3 mb-1">
-                    <h2 className="text-lg font-bold text-white">{item.name}</h2>
-                    <span className="text-xs font-mono px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2.5 mb-2">
+                    <h2 className="text-lg font-bold tracking-tight text-white">{item.name}</h2>
+                    <span className="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-rose-500/10 text-rose-300 border border-rose-500/25 tabular-nums">
                       {item.historicalLossUsd}
                     </span>
                   </div>
-                  <p className="text-sm text-slate-400 mb-2">{item.summary}</p>
-                  <div className="flex flex-wrap gap-3 text-xs font-mono text-slate-300">
-                    <span>Invariant: <code className="text-amber-300">{item.violatedInvariant}</code></span>
-                    <span>Pre: {item.preReserveEth}</span>
-                    <span>Unprotected: <span className="text-rose-400">{item.unprotectedPostReserveEth}</span></span>
-                    <span>Protected: <span className="text-emerald-400">{item.protectedReserveEth}</span></span>
+                  <p className="text-sm text-slate-400 mb-3 leading-relaxed">{item.summary}</p>
+                  <div className="flex flex-wrap gap-2 text-xs font-mono">
+                    <span className="px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-amber-300">
+                      {item.violatedInvariant}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-md bg-slate-950 border border-slate-800 text-slate-300 tabular-nums">
+                      Pre: {item.preReserveEth}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-md bg-rose-500/10 border border-rose-500/20 text-rose-300 tabular-nums">
+                      Unprotected: {item.unprotectedPostReserveEth}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 tabular-nums">
+                      Protected: {item.protectedReserveEth}
+                    </span>
                   </div>
                 </div>
                 <button
                   type="button"
                   disabled={isLoading}
                   onClick={() => handleReplay(item.id)}
-                  className="shrink-0 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 text-white text-sm font-semibold hover:opacity-95"
+                  className="gx-btn-violet shrink-0 px-5 py-2.5 text-sm"
                 >
                   <Play className="h-4 w-4" />
                   Replay &amp; Generate PoE
@@ -462,7 +486,7 @@ const Analyze = () => {
 
         {/* Persistent Scan History */}
         {history.length > 0 && (
-          <div className="mt-8 rounded-2xl bg-slate-900/70 border border-slate-800 p-6">
+          <div className="gx-card mt-8 p-6">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
                 <Clock className="h-4 w-4 text-sky-400" />
@@ -474,7 +498,7 @@ const Analyze = () => {
                   clearScanHistory();
                   setHistory([]);
                 }}
-                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-rose-300"
+                className="gx-btn-ghost text-xs px-2.5 py-1 hover:text-rose-300 hover:bg-rose-500/10"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Clear
@@ -489,23 +513,24 @@ const Analyze = () => {
                     localStorage.setItem('guardianx_last_report', JSON.stringify(entry.report));
                     navigate('/result', { state: { report: entry.report } });
                   }}
-                  className="w-full text-left flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/70 border border-slate-800 px-4 py-2.5 text-xs hover:border-sky-500/40 transition-colors"
+                  className="group gx-card-sub w-full text-left flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs hover:border-sky-500/40 hover:bg-slate-900/90 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/50"
                 >
-                  <div className="flex items-center gap-2">
-                    <span className={`font-mono font-semibold px-2 py-0.5 rounded ${
+                  <div className="flex items-center gap-2.5">
+                    <span className={`font-mono font-semibold tabular-nums px-2 py-0.5 rounded-md border ${
                       entry.report.riskTier === 3
-                        ? 'bg-rose-500/15 text-rose-300'
+                        ? 'bg-rose-500/10 text-rose-300 border-rose-500/25'
                         : entry.report.riskTier === 2
-                          ? 'bg-amber-500/15 text-amber-300'
-                          : 'bg-emerald-500/15 text-emerald-300'
+                          ? 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+                          : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
                     }`}>
                       T{entry.report.riskTier} · {entry.report.riskScore}
                     </span>
-                    <span className="font-mono text-slate-300">{entry.report.targetContract.slice(0, 14)}...</span>
+                    <span className="font-mono text-slate-200">{entry.report.targetContract.slice(0, 14)}...</span>
                     <span className="text-slate-500 uppercase">{entry.report.chain}</span>
                   </div>
-                  <span className="text-slate-500 font-mono">
+                  <span className="inline-flex items-center gap-1.5 text-slate-500 font-mono tabular-nums">
                     {new Date(entry.report.timestamp).toLocaleTimeString()}
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-600 group-hover:text-sky-400 group-hover:translate-x-0.5 transition-all" />
                   </span>
                 </button>
               ))}
